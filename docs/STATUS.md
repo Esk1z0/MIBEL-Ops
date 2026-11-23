@@ -4,11 +4,14 @@
 > update it in the same change whenever the state changes ([AGENTS.md](../AGENTS.md) §7). Work follows
 > the incremental flow of [AGENTS.md](../AGENTS.md) §9: plan first, then one class at a time.
 
-**Last updated:** 2026-11-21 · **Active branch:** `fix/ingestor-review` → PR to `main`
+**Last updated:** 2026-11-24 · **Active branch:** `main` (next: `feat/manager-streaming`)
 
 ## Now
-- Merging the ingestor node into `main` in one PR (`fix/ingestor-review`, which contains `feat/ingestor-core`).
-- Next step right after the merge: start the **manager node** (see [Next](#next)).
+- Ingestor merged into `main` (PR #1). The ingestor under systemd on the Pi waits until the manager can receive data.
+- Starting the **manager node, streaming phase** (decisions A-28, A-29). Increments, each reviewed before the next:
+  M1 Docker Compose (Kafka, TimescaleDB, Prometheus, Grafana, kafka-ui for development) ·
+  M2 DB schema (observations, ingest_batches, dlq_events) · M3 consumer, class by class ·
+  M4 Prometheus scraping + Grafana ingestion dashboard with lineage · M5 the Pi connected (after Kafka security).
 
 ## Machines
 | Role | Machine | Use now |
@@ -30,11 +33,12 @@ No hostnames, VPN addresses or personal data here ([AGENTS.md](../AGENTS.md) §3
   and job crashes, ENTSO-E A03 tail filling, config validation, bounded HTTP waits, SQLite connections closed.
 - Tests: 114 passing with `python -X dev -W error -m pytest` on Python 3.12 and 3.13; ruff and `mypy --strict` clean.
 - Real runs: 21/21 jobs OK on desktop and Pi; ~120 s of CPU per day on the Pi (0.14 % of one core), 45–71 MB RSS.
+- Test suite on the Pi (Python 3.14, `main` at the PR #1 merge, 2026-11-21): 114 passed with `-X dev -W error`.
 
 ## Next
 In this order; each item starts with a plan to be confirmed ([AGENTS.md](../AGENTS.md) §9).
 
-1. **Ingestor under systemd on the Pi**, so the manager has live data to test with.
+1. **Ingestor under systemd on the Pi**, so the manager has live data to test with (moved to M5, after Kafka security).
 2. **Manager node skeleton + deployed services** (US-05, US-08): Kafka, Prometheus, Grafana and the other
    services the manager needs, to see the data in real time and its lineage. Tested first on the desktop,
    then on the laptop.
@@ -45,12 +49,11 @@ In this order; each item starts with a plan to be confirmed ([AGENTS.md](../AGEN
 | Topic | Question | Where |
 |---|---|---|
 | DG-E12 intraday auction prices | IDA prices may use SIDC limits (±9999 €/MWh) instead of [−500, 4000]; a production threshold, needs the maintainer | [config/quality.yaml](../nodes/ingestor/config/quality.yaml), [data gates](quality/01_data_gates.md) |
-| Manager services | Exact list of services and versions for the skeleton | Plan of the next step |
+| Kafka security | Authentication/TLS for Kafka; **required before the Pi connects** (A-29) | Before M5 |
 
 ## Not verified yet
 - Kafka sink (`confluent-kafka`) against a real broker: comes with the manager.
 - systemd unit of the ingestor on the Pi.
-- Test run on the Pi (Python 3.14) after the SQLite connection fix (`9cfec56`).
 - ENTSO-E A03 filling with document types other than A11 flows.
 
 ## Test evidence

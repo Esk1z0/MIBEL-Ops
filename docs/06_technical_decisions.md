@@ -45,6 +45,8 @@
 | A-25 | Ingestor nodes keep **no raw payloads** and no long-term data: only curated observations plus their lineage, until they are delivered (at most 30 days / 1 GB). The manager is the only node that stores data | 2026-11-11 |
 | A-26 | Day-ahead stays the **official baseline** of SB-P01 and the PC criteria; the latest IDA is reported as an informational **stretch reference** (rMAE<sub>IDA</sub>), a target to beat | 2026-11-11 |
 | A-27 | **Code style guide** ([AGENTS.md](../AGENTS.md) §8: Google docstrings, full names, enums for closed sets, dataclasses or NamedTuples instead of positional tuples, fixed module layout). The ingestor was rewritten to it with no behaviour change and the same CPU cost (benchmark before/after) | 2026-11-19 |
+| A-28 | Project licensed under **MIT** ([LICENSE](../LICENSE)); third-party licenses reviewed: Kafka, Prometheus, kafka-ui (Apache 2.0), Grafana OSS (AGPLv3, used unmodified), TimescaleDB Community (TSL: free when self-hosted, not offered as a database service; needed for compression and continuous aggregates) | 2026-11-24 |
+| A-29 | Manager streaming phase: own self-contained package `mibel-manager` (`nodes/manager/src/`), consumer runs in Docker Compose, official `apache/kafka` image in KRaft mode (no Bitnami: versioned free images discontinued in 2025), batch lineage in a Postgres table shown in Grafana (no OpenLineage), kafka-ui only in development, numbered SQL migrations (no Alembic), ingestor buffer unchanged (30 d / 1 GB). Kafka runs without authentication only in development: **Kafka security must be solved before any real ingestor (the Pi) connects** | 2026-11-24 |
 
 ---
 
