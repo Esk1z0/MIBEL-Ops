@@ -61,11 +61,13 @@ Every reply in which something was created, modified or deleted must include:
 2. **Affected files**, with a relative link and, where relevant, the section: created, modified and deleted (e.g. `docs/quality/02_service_baseline.md §3`).
 3. **Reference documents** that justify or are affected by the change (requirement, user story, ADR, quality criterion).
 4. **What was not done or not verified** (tests not run, `[VERIFY]` items, pending decisions).
+5. **Diagrams**: which C4 diagrams in [docs/03_diagrams.md](docs/03_diagrams.md) were updated, or why none was needed (§10).
 
 ## 7. Consistency with the documentation
 - If the code departs from what is documented in `docs/`, update the document in the same change or flag it explicitly.
 - Any new or modified decision is recorded in [docs/06_technical_decisions.md](docs/06_technical_decisions.md) (ADR-00).
 - Update [docs/STATUS.md](docs/STATUS.md) in the same change whenever the project state changes (work done, next step, pending decision, test evidence). Read it first when starting a session.
+- Keep the C4 diagrams in [docs/03_diagrams.md](docs/03_diagrams.md) in line with the code in the same change (§10.4).
 
 ## 8. Code style (readability first)
 Code is reviewed **function by function** by the maintainer. Write it so that each function can be understood without reading its body or the rest of the file. These rules apply to all new or modified Python code; when touching an existing function, bring it up to this style.
@@ -127,8 +129,42 @@ def _resolve_mode(mode: str | None) -> RunMode:
 ## 9. Working in increments
 The maintainer reviews every change before it grows. Work in small, confirmed steps:
 
-1. **Plan first.** Before writing code, list the classes/functions to create or change, one line each, and every open decision. Wait for the OK.
+1. **Plan first.** Before writing code, list the classes/functions to create or change, one line each, and every open decision. The plan includes the C4 diagrams required by §10.3, drawn for the target state with new, changed and removed elements marked. Wait for the OK. The approved diagram is the contract: if the implementation needs to depart from it, stop, update the diagram and ask.
 2. **One class at a time.** Write one class (or one small group of related functions) with its tests, run lint and tests, show it and **stop** until the maintainer confirms it does what was asked.
 3. **No unrequested decisions.** If something needs a choice that is not in the request or in `docs/` (a new option, a threshold, a dependency, a behaviour change), ask; do not pick one silently.
 4. **No extra scope.** Fixes or ideas found on the way are listed, not implemented.
 5. **Exceptions:** mechanical changes the maintainer asked for in bulk (renames, formatting) may be done in one step.
+
+## 10. Architecture diagrams (C4)
+The maintainer must be able to zoom from the whole system down to any component **before** it is built, not ask for explanations afterwards. Architecture is documented with the [C4 model](https://c4model.com), as Mermaid `flowchart` diagrams, **all of them in [docs/03_diagrams.md](docs/03_diagrams.md)** so that `docs/` alone explains the repository. The `c4-plan` skill (`.claude/skills/c4-plan/`) applies this section; other agents follow it by hand.
+
+### 10.1 Levels and where they are
+| Level | Question it answers | Section of docs/03_diagrams.md |
+|---|---|---|
+| L1 · System context | What the system is, who uses it, which external systems it talks to | System context |
+| L2 · Containers | Which runnable units and data stores exist, their technology and protocols | Containers |
+| L3 · Components | How one container is organised inside (modules, main classes, calls) | Components · `<container>` |
+| L4 · Code | Data contracts and key classes only; never every class | Contracts, data model |
+| Dynamic | How elements collaborate at run time in one scenario | Dynamic · `<scenario>` |
+| Deployment | Which container runs on which machine | Deployment |
+
+### 10.2 Notation
+- Follow the conventions and the legend at the top of docs/03_diagrams.md (§1): shapes, `classDef` styles, status of each element.
+- Every element shows its **name, type and technology, and a one-line responsibility**.
+- Every arrow goes one way and has a **verb label**; at L2 it also names the **protocol and format** (`publishes batches · Kafka, JSON`).
+- The same element keeps the **same name at every level**; an L2 container with an L3 diagram links to it.
+- Elements not built yet use the `planned` style, so the diagrams tell what exists from what is designed.
+
+### 10.3 Diagrams required in a plan (§9.1)
+| Change | Diagrams in the plan |
+|---|---|
+| New node or container | L2 (where it fits) + L3 (inside) + Dynamic (main flow) |
+| New component or group of classes in a container | L3 with the changes marked; L4 if it defines a data contract |
+| Changed flow between components or containers | Dynamic |
+| Change inside a function, bug fix, rename | None |
+
+Plan diagrams are written **directly in docs/03_diagrams.md**, in the section they belong to, using the change styles `new`, `changed` and `removed`. They are shown to the maintainer before any code is written.
+
+### 10.4 Definition of done
+- When the change is finished, the diagrams describe the code **as built**: change styles removed, `planned` removed from what now exists, and any deviation agreed during the work reflected.
+- A diagram that does not match the code is a bug, like a failing test.

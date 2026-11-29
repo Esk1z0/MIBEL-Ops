@@ -1,344 +1,285 @@
-# MIBEL-Ops — Architecture Diagrams (v0.3 · intraday)
+# MIBEL-Ops — Architecture Diagrams (v0.4 · C4)
 
 > Requirements: [01](01_requirements.md) · User stories: [02](02_user_stories.md) · Retention: [04](04_retention_policy.md) · Quality: [quality/](quality/README.md) · Data sources: [05](05_data_sources.md) · Decisions: [06](06_technical_decisions.md)
 >
 > Deployment according to **ADR-01 (accepted)**: Compose on the manager + K3s for compute. Models in **ONNX** (ADR-03). Horizon of **8 quarters** split into nowcast (h1–h4) and forecast (h5–h8) (ADR-04, accepted). Node liveness and failure recovery use native K3s mechanisms (ADR-02). All ADRs are in [06_technical_decisions.md](06_technical_decisions.md).
 
 Contents
-1. [Context](#1-context)
-2. [MIBEL markets over time](#2-mibel-markets-over-time)
-3. [Topology by role](#3-topology-by-role)
-4. [Deployment per node](#4-deployment-per-node)
-5. [Streaming data flow](#5-streaming-data-flow)
-6. [Sequence · One 15-minute window](#6-sequence--one-15-minute-window)
-7. [Sequence · Ingestor with the manager off](#7-sequence--ingestor-with-the-manager-off)
-8. [Sequence · Drift and distributed retraining](#8-sequence--drift-and-distributed-retraining)
-9. [Sequence · Node onboarding](#9-sequence--node-onboarding)
-10. [States · Operating modes](#10-states--operating-modes)
-11. [States · Model lifecycle](#11-states--model-lifecycle)
-12. [Classes · Contracts](#12-classes--contracts)
-13. [Point-in-time data model](#13-point-in-time-data-model)
-14. [Point-in-time features](#14-point-in-time-features)
-15. [Market logic](#15-market-logic)
-16. [Future evolution](#16-future-evolution)
-17. [Repository structure](#17-repository-structure)
+1. [How to read these diagrams](#1-how-to-read-these-diagrams)
+2. [System context (L1)](#2-system-context-l1)
+3. [Containers (L2)](#3-containers-l2)
+4. [Components · Ingestor (L3)](#4-components--ingestor-l3)
+5. [Contracts (L4)](#5-contracts-l4)
+6. [Point-in-time data model (L4)](#6-point-in-time-data-model-l4)
+7. [Deployment · Topology by role](#7-deployment--topology-by-role)
+8. [Deployment · Per node](#8-deployment--per-node)
+9. [Dynamic · Streaming data flow](#9-dynamic--streaming-data-flow)
+10. [Dynamic · One 15-minute window](#10-dynamic--one-15-minute-window)
+11. [Dynamic · Ingestor with the manager off](#11-dynamic--ingestor-with-the-manager-off)
+12. [Dynamic · Drift and distributed retraining](#12-dynamic--drift-and-distributed-retraining)
+13. [Dynamic · Node onboarding](#13-dynamic--node-onboarding)
+14. [States · Operating modes](#14-states--operating-modes)
+15. [States · Model lifecycle](#15-states--model-lifecycle)
+16. [Domain · MIBEL markets over time](#16-domain--mibel-markets-over-time)
+17. [Domain · Point-in-time features](#17-domain--point-in-time-features)
+18. [Domain · Market logic](#18-domain--market-logic)
+19. [Future evolution](#19-future-evolution)
+20. [Repository structure](#20-repository-structure)
 
 ---
 
-## 1. Context
+## 1. How to read these diagrams
+
+The architecture follows the [C4 model](https://c4model.com): the same system drawn at several zoom levels, one question per diagram. Every agent plans its work on these diagrams before writing code and leaves them matching the code when it finishes ([AGENTS.md](../AGENTS.md) §9.1 and §10).
+
+| Level | Question | Sections |
+|---|---|---|
+| **L1** · System context | What the system is, who uses it, which external systems it talks to | [2](#2-system-context-l1) |
+| **L2** · Containers | Which runnable units and data stores exist, their technology and protocols | [3](#3-containers-l2) |
+| **L3** · Components | How one container is organised inside | [4](#4-components--ingestor-l3) (ingestor) · manager and compute: drawn when they are planned |
+| **L4** · Code | Data contracts and key classes only | [5](#5-contracts-l4), [6](#6-point-in-time-data-model-l4) |
+| Deployment | Which container runs on which machine | [7](#7-deployment--topology-by-role), [8](#8-deployment--per-node) |
+| Dynamic | How the parts collaborate at run time in one scenario | [9](#9-dynamic--streaming-data-flow) to [13](#13-dynamic--node-onboarding) |
+| States · Domain | Life cycles, market rules and features | [14](#14-states--operating-modes) to [18](#18-domain--market-logic) |
+
+**Notation**
+- Boxes show **name**, *[type: technology]* and a one-line responsibility. Cylinders are data stores; double-edged boxes are message brokers.
+- Arrows go one way and carry a verb; at L2 they also name the protocol and format.
+- An element keeps the same name at every level, so it can be followed from L1 down to the code.
+- Sections 2 to 4 use the C4 styles below; sections 5 to 20 come from earlier versions and are moved to these styles when they are next updated.
+
+**Legend.** Every diagram copies the `classDef` block of this one.
 
 ```mermaid
 flowchart LR
-    ESIOS["ESIOS (REE)<br/>real-time system"]
-    OMIE["OMIE<br/>day-ahead / IDA / continuous prices"]
-    OM["Open-Meteo<br/>weather forecast"]
-    MG["MIBGAS<br/>gas"]
-    RD["REData<br/>fallback"]
+    classDef person fill:#08427b,stroke:#052e56,color:#fff
+    classDef system fill:#1168bd,stroke:#0b4884,color:#fff
+    classDef external fill:#8a8a8a,stroke:#6b6b6b,color:#fff
+    classDef container fill:#438dd5,stroke:#2e6295,color:#fff
+    classDef component fill:#85bbf0,stroke:#5d82a8,color:#000
+    classDef planned fill:#ffffff,stroke:#438dd5,stroke-dasharray:6 4,color:#000
+    classDef new fill:#d4edda,stroke:#28a745,stroke-width:3px,color:#000
+    classDef changed fill:#fff3cd,stroke:#e0a800,stroke-width:3px,color:#000
+    classDef removed fill:#f8d7da,stroke:#dc3545,stroke-width:3px,stroke-dasharray:6 4,color:#000
+    P["Person<br/><i>[Person]</i>"]:::person
+    S["MIBEL-Ops<br/><i>[Software system]</i>"]:::system
+    E["External system<br/><i>[External]</i>"]:::external
+    C["Container or component<br/><i>[Container: technology]</i><br/>built"]:::container
+    K["Component<br/><i>[Component: module]</i><br/>built"]:::component
+    PL["Planned<br/><i>designed, not built yet</i>"]:::planned
+    subgraph PLAN["Only while a plan is under review (§10.3)"]
+        N["New"]:::new
+        CH["Changed"]:::changed
+        R["Removed"]:::removed
+    end
+```
 
-    SYS(("MIBEL-Ops"))
+---
 
-    DS["Data scientists"]
-    PE["Platform engineer"]
-    EQ["Team<br/>(dashboards)"]
-    COL["Collaborators / cloud<br/>(contribute nodes)"]
+## 2. System context (L1)
 
-    ESIOS & OMIE & OM & MG & RD --> SYS
-    DS -->|"models"| SYS
+```mermaid
+flowchart LR
+    classDef person fill:#08427b,stroke:#052e56,color:#fff
+    classDef system fill:#1168bd,stroke:#0b4884,color:#fff
+    classDef external fill:#8a8a8a,stroke:#6b6b6b,color:#fff
+    classDef container fill:#438dd5,stroke:#2e6295,color:#fff
+    classDef component fill:#85bbf0,stroke:#5d82a8,color:#000
+    classDef planned fill:#ffffff,stroke:#438dd5,stroke-dasharray:6 4,color:#000
+    classDef new fill:#d4edda,stroke:#28a745,stroke-width:3px,color:#000
+    classDef changed fill:#fff3cd,stroke:#e0a800,stroke-width:3px,color:#000
+    classDef removed fill:#f8d7da,stroke:#dc3545,stroke-width:3px,stroke-dasharray:6 4,color:#000
+    DS["Data scientist<br/><i>[Person]</i><br/>Adds models to the arena and reviews their results"]:::person
+    PE["Platform engineer<br/><i>[Person]</i><br/>Operates the nodes and the pipeline"]:::person
+    TEAM["Team<br/><i>[Person]</i><br/>Reads forecasts, metrics and alerts"]:::person
+    COL["Collaborator<br/><i>[Person]</i><br/>Contributes an ingestor or compute node"]:::person
+
+    SYS["MIBEL-Ops<br/><i>[Software system]</i><br/>Captures Iberian electricity market data and forecasts<br/>the continuous intraday price every 15 minutes"]:::system
+
+    OMIE["OMIE<br/><i>[External]</i><br/>Day-ahead, intraday auction and continuous prices"]:::external
+    ESIOS["ESIOS · REE<br/><i>[External]</i><br/>Real-time demand, generation and PVPC"]:::external
+    REDATA["REData · REE<br/><i>[External]</i><br/>Token-free fallback for ESIOS"]:::external
+    ENTSOE["ENTSO-E Transparency<br/><i>[External]</i><br/>European context and cross-validation"]:::external
+    METEO["Open-Meteo<br/><i>[External]</i><br/>Weather forecast"]:::external
+    AEMET["AEMET OpenData<br/><i>[External]</i><br/>Spanish weather observations"]:::external
+    MIBGAS["MIBGAS<br/><i>[External]</i><br/>Iberian gas price"]:::external
+
+    DS -->|"adds and compares models"| SYS
     PE -->|"operates"| SYS
-    COL -->|"compute / ingestion"| SYS
-    SYS -->|"forecast every 15 min,<br/>metrics, alerts"| EQ
+    COL -->|"contributes compute or ingestion"| SYS
+    SYS -->|"shows forecasts, metrics and alerts"| TEAM
+    SYS -->|"downloads market data · HTTPS"| OMIE & ESIOS & REDATA & ENTSOE
+    SYS -->|"downloads weather and gas data · HTTPS"| METEO & AEMET & MIBGAS
 ```
 
 ---
 
-## 2. MIBEL markets over time
-What is known and when, for delivery day D (all markets use 15-min periods since Oct-2025).
+## 3. Containers (L2)
+
+Split in two diagrams to keep them readable; TimescaleDB and the consumer appear in both. Only the ingestor and its outbox are built; Kafka, TimescaleDB, Prometheus, Grafana and kafka-ui are being deployed in increment M1 ([STATUS](STATUS.md)).
+
+### 3.1 Ingestion and observability
 
 ```mermaid
 flowchart LR
-    A["D−1 12:00<br/>DAY-AHEAD auction<br/>→ 96 prices for D"] --> B["D−1 15:00<br/>IDA1"]
-    B --> C["D−1 22:00<br/>IDA2"]
-    C --> E["D 10:00<br/>IDA3<br/>(second half of D)"]
-    A -.-> CONT["CONTINUOUS INTRADAY<br/>from D−1 until ~1 h<br/>before each quarter"]
-    CONT --> T(["🎯 Target:<br/>weighted average<br/>of each quarter"])
-    A --> R(["📏 Baseline to beat:<br/>day-ahead price"])
+    classDef person fill:#08427b,stroke:#052e56,color:#fff
+    classDef system fill:#1168bd,stroke:#0b4884,color:#fff
+    classDef external fill:#8a8a8a,stroke:#6b6b6b,color:#fff
+    classDef container fill:#438dd5,stroke:#2e6295,color:#fff
+    classDef component fill:#85bbf0,stroke:#5d82a8,color:#000
+    classDef planned fill:#ffffff,stroke:#438dd5,stroke-dasharray:6 4,color:#000
+    classDef new fill:#d4edda,stroke:#28a745,stroke-width:3px,color:#000
+    classDef changed fill:#fff3cd,stroke:#e0a800,stroke-width:3px,color:#000
+    classDef removed fill:#f8d7da,stroke:#dc3545,stroke-width:3px,stroke-dasharray:6 4,color:#000
+    SRC["Market and weather sources<br/><i>[External]</i><br/>OMIE · ESIOS · REData · ENTSO-E<br/>Open-Meteo · AEMET · MIBGAS"]:::external
+    TEAM["Team<br/><i>[Person]</i>"]:::person
+
+    subgraph NI["Ingestor node · 1..N"]
+        ING["Ingestor<br/><i>[Container: Python, systemd]</i><br/>Captures, validates (DG-E) and delivers<br/>curated observations with lineage<br/>zoom: §4"]:::container
+        OUT[("Outbox<br/><i>[Container: SQLite]</i><br/>Undelivered batches ≤ 30 d / 1 GB,<br/>change detection, quarantine")]:::container
+    end
+
+    subgraph NM["Manager node"]
+        KAF[["Kafka<br/><i>[Container: apache/kafka, KRaft]</i><br/>Topics mibel.raw.&lt;source&gt; and mibel.dlq"]]:::planned
+        CNS["Consumer<br/><i>[Container: Python, mibel-manager]</i><br/>Deduplicates, validates and stores batches"]:::planned
+        DB[("TimescaleDB<br/><i>[Container: PostgreSQL + Timescale]</i><br/>Point-in-time observations, lineage, DLQ events")]:::planned
+        PROM["Prometheus<br/><i>[Container]</i><br/>Collects node metrics"]:::planned
+        GRAF["Grafana<br/><i>[Container]</i><br/>Ingestion and lineage dashboards"]:::planned
+        SUP["Superset<br/><i>[Container]</i><br/>Data exploration dashboards"]:::planned
+        KUI["kafka-ui<br/><i>[Container]</i><br/>Topic inspection, development only"]:::planned
+    end
+
+    ING -->|"downloads · HTTPS: JSON, CSV, XML, XLSX"| SRC
+    ING -->|"queues batches, remembers sent values · SQLite"| OUT
+    ING -->|"publishes mibel.observations/1 and mibel.dlq/1 · Kafka, JSON"| KAF
+    PROM -->|"scrapes /metrics · HTTP over the VPN"| ING
+    CNS -->|"consumes batches · Kafka"| KAF
+    CNS -->|"writes observations, ingest_batches, dlq_events · SQL"| DB
+    GRAF -->|"queries metrics · PromQL"| PROM
+    GRAF -->|"queries data and lineage · SQL"| DB
+    SUP -->|"queries wide views · SQL"| DB
+    KUI -->|"inspects topics · Kafka"| KAF
+    TEAM -->|"views dashboards · HTTPS"| GRAF & SUP
 ```
 
----
-
-## 3. Topology by role
+### 3.2 Forecasting and models
 
 ```mermaid
 flowchart LR
-    subgraph ING["Ingestors · 1..N (different sources)"]
-        I1["Pi 3B+<br/>ESIOS · OMIE · Weather · Gas"]
-        I2["Future: ENTSO-E / satellite"]
-        I3["Future: AEMET"]
+    classDef person fill:#08427b,stroke:#052e56,color:#fff
+    classDef system fill:#1168bd,stroke:#0b4884,color:#fff
+    classDef external fill:#8a8a8a,stroke:#6b6b6b,color:#fff
+    classDef container fill:#438dd5,stroke:#2e6295,color:#fff
+    classDef component fill:#85bbf0,stroke:#5d82a8,color:#000
+    classDef planned fill:#ffffff,stroke:#438dd5,stroke-dasharray:6 4,color:#000
+    classDef new fill:#d4edda,stroke:#28a745,stroke-width:3px,color:#000
+    classDef changed fill:#fff3cd,stroke:#e0a800,stroke-width:3px,color:#000
+    classDef removed fill:#f8d7da,stroke:#dc3545,stroke-width:3px,stroke-dasharray:6 4,color:#000
+    subgraph NM["Manager node"]
+        CNS["Consumer<br/><i>[Container: Python, mibel-manager]</i><br/>Detects complete windows"]:::planned
+        DB[("TimescaleDB<br/><i>[Container: PostgreSQL + Timescale]</i><br/>Point-in-time data and predictions")]:::planned
+        PF["Prefect<br/><i>[Container: Prefect + K8s worker]</i><br/>Orchestrates prediction, retraining<br/>and dataset export flows"]:::planned
+        EVA["Evaluation<br/><i>[Container: Python, Deepchecks]</i><br/>Daily metrics, drift and health states"]:::planned
+        RET["Retention<br/><i>[Container: Python]</i><br/>Purges by policy, dry-run by default"]:::planned
+        MLF["MLflow<br/><i>[Container]</i><br/>Model registry, aliases and model cards"]:::planned
+        DVC[("DVC remote<br/><i>[Container: Parquet files]</i><br/>Versioned training datasets")]:::planned
+        K3S["K3s server + Traefik<br/><i>[Container: K3s]</i><br/>Schedules compute Jobs, routes and mirrors requests"]:::planned
     end
-    subgraph MAN["Manager · 1 · strict coordinator"]
-        M["Laptop<br/>data · registry · orchestration · evaluation"]
+
+    subgraph NC["Compute node · 0..N"]
+        SRV["Serving<br/><i>[Container: FastAPI, ONNX Runtime]</i><br/>Champion and challengers: features + inference"]:::planned
+        TRN["Training Job<br/><i>[Container: Python, CPU or CUDA]</i><br/>Trains arena models, exports ONNX"]:::planned
     end
-    subgraph CMP["Compute · 0..N"]
-        C1["Desktop<br/>RTX 5060 Ti"]
-        C2["Friend's PC"]
-        C3["VM from any<br/>provider"]
-    end
-    I1 & I2 & I3 -->|"mibel.raw.&lt;source&gt;"| M
-    M -->|"window.ready · Jobs"| C1 & C2 & C3
-    C1 & C2 & C3 -->|"predictions · models"| M
+
+    CNS -->|"window.ready(t)"| PF
+    PF -->|"POST /predict t · HTTP"| K3S
+    K3S -->|"routes to champion, mirrors to challengers · HTTP"| SRV
+    SRV -->|"reads point-in-time features, writes predictions · SQL"| DB
+    SRV -->|"loads model by alias · HTTP"| MLF
+    EVA -->|"reads predictions and ground truth · SQL"| DB
+    EVA -->|"retrain_requested"| PF
+    PF -->|"exports Parquet datasets · DVC"| DVC
+    PF -->|"creates training Jobs · Kubernetes API"| K3S
+    K3S -->|"runs"| TRN
+    TRN -->|"pulls datasets · DVC"| DVC
+    TRN -->|"registers model + model card · HTTP"| MLF
+    RET -->|"purges by policy"| DB & MLF & DVC
 ```
 
 ---
 
-## 4. Deployment per node
+## 4. Components · Ingestor (L3)
+
+Zoom into the **Ingestor** container of [§3.1](#31-ingestion-and-observability). Built and in line with the code of [nodes/ingestor/](../nodes/ingestor/README.md) (ADR-05). `model` (data types and wire contract), `settings`, `logs` and `metrics` are used by almost every component and only appear where they talk to something outside the container.
 
 ```mermaid
 flowchart TB
-    subgraph VPN["Tailscale / WireGuard VPN"]
-        subgraph NI["Ingestor · systemd, no Docker"]
-            CON["Connector registry<br/>(one per source)"] --> EV["Edge gates DG-E"] --> BUF[("SQLite outbox<br/>undelivered only, ≤ 30 d")] --> PRD["Sink: Kafka"]
-        end
+    classDef person fill:#08427b,stroke:#052e56,color:#fff
+    classDef system fill:#1168bd,stroke:#0b4884,color:#fff
+    classDef external fill:#8a8a8a,stroke:#6b6b6b,color:#fff
+    classDef container fill:#438dd5,stroke:#2e6295,color:#fff
+    classDef component fill:#85bbf0,stroke:#5d82a8,color:#000
+    classDef planned fill:#ffffff,stroke:#438dd5,stroke-dasharray:6 4,color:#000
+    classDef new fill:#d4edda,stroke:#28a745,stroke-width:3px,color:#000
+    classDef changed fill:#fff3cd,stroke:#e0a800,stroke-width:3px,color:#000
+    classDef removed fill:#f8d7da,stroke:#dc3545,stroke-width:3px,stroke-dasharray:6 4,color:#000
+    CFG[("ingestor.yaml · quality.yaml<br/><i>[Config files: YAML]</i><br/>+ environment variables and secrets")]:::external
+    SRC["Market and weather sources<br/><i>[External]</i>"]:::external
+    OUT[("Outbox<br/><i>[Container: SQLite]</i>")]:::container
+    KAF[["Kafka<br/><i>[Container]</i>"]]:::planned
+    PROM["Prometheus<br/><i>[Container]</i>"]:::planned
 
-        subgraph NG["Manager · Docker Compose + K3s server (taint)"]
-            KAF[["Kafka KRaft"]]
-            CNS["Consumer<br/>dedup + GE"]
-            DB[("TimescaleDB<br/>point-in-time")]
-            WR["window.ready<br/>detector"]
-            PF["Prefect<br/>+ K8s worker"]
-            MLF["MLflow"]
-            DVC[("DVC remote")]
-            EVA["Evaluation + Deepchecks<br/>(model-free)"]
-            RET["Retention"]
-            OBS["Grafana · Superset"]
-            K3S{{"K3s server<br/>+ Traefik"}}
-        end
-
-        subgraph NC["Compute · K3s agent (role=compute)"]
-            CH["Champion<br/>FastAPI: features + inference"]
-            CL["Challengers<br/>FastAPI"]
-            JOB["Training Jobs"]
-        end
+    subgraph ING["Ingestor · [Container: Python, systemd]"]
+        CLI["cli<br/><i>[Component: argparse]</i><br/>Commands run · once · backfill · check · sources"]:::component
+        SET["settings<br/><i>[Component]</i><br/>Loads and validates the configuration"]:::component
+        SVC["service<br/><i>[Component]</i><br/>Composition root: builds and wires every adapter"]:::component
+        SCH["scheduler<br/><i>[Component: threads]</i><br/>Wall-clock cadences, thread pool,<br/>deliverer thread, housekeeping"]:::component
+        PIP["pipeline<br/><i>[Component]</i><br/>One processing path for live and backfill"]:::component
+        CON["connectors<br/><i>[Component: registry + 7 adapters]</i><br/>requests → download → parse, one per source"]:::component
+        HTTP["http<br/><i>[Component: requests]</i><br/>Bounded retries, rate limit, secret redaction"]:::component
+        GAT["gates<br/><i>[Component]</i><br/>Edge data gates DG-E compiled from YAML"]:::component
+        STO["store<br/><i>[Component: sqlite3]</i><br/>Outbox, change detection, quarantine,<br/>capacities, backfill progress"]:::component
+        SNK["sinks<br/><i>[Component]</i><br/>kafka · jsonl · stdout · null"]:::component
+        MET["metrics<br/><i>[Component: prometheus_client]</i><br/>Counters, gauges, histograms"]:::component
     end
 
-    PRD --> KAF --> CNS --> DB
-    CNS --> WR --> PF
-    PF -->|"POST /predict t"| K3S
-    K3S --> CH
-    K3S -. "mirroring" .-> CL
-    CH & CL -->|"read PIT features"| DB
-    CH & CL -->|"write predictions"| DB
-    CH & CL -->|"model by alias"| MLF
-    DB --> EVA -->|"retrain_requested"| PF
-    PF -->|"creates Jobs"| K3S --> JOB
-    JOB <--> DVC
-    JOB --> MLF
-    OBS --> DB
-    RET --> DB & MLF & DVC
+    CLI -->|"loads"| SET
+    SET -->|"reads"| CFG
+    CLI -->|"builds and runs"| SVC
+    CLI -->|"starts the /metrics server (run only)"| MET
+    SVC -->|"run: starts"| SCH
+    SVC -->|"once and backfill: runs jobs"| PIP
+    SCH -->|"runs due jobs in the pool"| PIP
+    SCH -->|"fetches due messages, marks delivered or failed, purges"| STO
+    SCH -->|"delivers batches"| SNK
+    PIP -->|"requests, downloads, parses"| CON
+    CON -->|"GET"| HTTP
+    HTTP -->|"downloads · HTTPS"| SRC
+    PIP -->|"evaluates observations"| GAT
+    PIP -->|"filters changed values, enqueues batches,<br/>quarantines rejections"| STO
+    STO -->|"reads and writes · SQL"| OUT
+    SNK -->|"produces · Kafka, JSON"| KAF
+    PROM -->|"scrapes · HTTP"| MET
 ```
+
+| Component | Code | Read also |
+|---|---|---|
+| cli | [cli.py](../nodes/ingestor/src/mibel_ingestor/cli.py) | [README · Run modes](../nodes/ingestor/README.md) |
+| settings | [settings.py](../nodes/ingestor/src/mibel_ingestor/settings.py) | [ingestor.yaml](../nodes/ingestor/config/ingestor.yaml) |
+| service | [service.py](../nodes/ingestor/src/mibel_ingestor/service.py) | ADR-05 §5.2 |
+| scheduler | [scheduler.py](../nodes/ingestor/src/mibel_ingestor/scheduler.py) | [§11](#11-dynamic--ingestor-with-the-manager-off) |
+| pipeline | [pipeline.py](../nodes/ingestor/src/mibel_ingestor/pipeline.py) | [§9](#9-dynamic--streaming-data-flow) |
+| connectors | [connectors/](../nodes/ingestor/src/mibel_ingestor/connectors/) (`base.py` + one module per source) | [05_data_sources.md](05_data_sources.md) |
+| http | [http.py](../nodes/ingestor/src/mibel_ingestor/http.py) | AGENTS.md §3 |
+| gates | [gates.py](../nodes/ingestor/src/mibel_ingestor/gates.py) | [quality.yaml](../nodes/ingestor/config/quality.yaml), [data gates](quality/01_data_gates.md) |
+| store | [store.py](../nodes/ingestor/src/mibel_ingestor/store.py) | NFR-03, ADR-05 |
+| sinks | [sinks.py](../nodes/ingestor/src/mibel_ingestor/sinks.py) | [§5 Contracts](#5-contracts-l4) |
+| metrics | [metrics.py](../nodes/ingestor/src/mibel_ingestor/metrics.py) | ADR-05 |
+| model *(shared types)* | [model.py](../nodes/ingestor/src/mibel_ingestor/model.py) | wire contract `mibel.observations/1`, ADR-05 §5.3 |
 
 ---
 
-## 5. Streaming data flow
-
-```mermaid
-flowchart LR
-    A["APIs"] --> B["Ingestor<br/>validates"]
-    B -- "invalid" --> Q[["quarantine<br/>+ mibel.dlq"]]
-    B -- "valid" --> C[["mibel.raw.&lt;source&gt;"]]
-    C --> D["Manager<br/>dedup + GE"] --> E[("TimescaleDB<br/>event_time + available_at")]
-    D --> W{{"window t<br/>complete?"}}
-    W -- "yes / timeout" --> R[["window.ready(t)"]]
-    R --> P["Compute: Champion + Challengers<br/>PIT features → t+1…t+H"]
-    E --> P
-    P --> F[("predictions")]
-    E --> G["Parquet + DVC"] --> T["Compute: training"] --> M[("MLflow")]
-    M --> P
-    F --> V["Manager: daily evaluation<br/>+ drift (model-free)"]
-    E --> V
-    V -- "retrain_requested" --> T
-    F --> O["Dashboards"]
-```
-
----
-
-## 6. Sequence · One 15-minute window
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant I as Ingestor
-    participant K as Kafka
-    participant C as Consumer (manager)
-    participant DB as TimescaleDB
-    participant PF as Prefect
-    participant T as Traefik
-    participant CH as Champion (compute)
-    participant CL as Challenger (compute)
-
-    Note over I: t = 10:15
-    I->>I: capture ESIOS · OMIE · Weather (validated)
-    I->>K: mibel.raw.esios / omie / openmeteo
-    K->>C: consume
-    C->>DB: upsert (available_at = reception)
-    C->>C: minimum data for t?
-    C->>PF: window.ready(t, missing sources)
-    alt operational mode
-        PF->>T: POST /predict {t}
-        par
-            T->>CH: request
-            CH->>DB: features with available_at ≤ t
-            CH->>CH: check data gates DG-P01…DG-P06 per segment
-            alt enough data
-                CH->>DB: 8 predictions (alias champion)
-            else not enough data
-                CH->>DB: record "no prediction" + reason
-            end
-        and
-            T-)CL: mirrored copy
-            CL->>DB: 8 predictions (alias challenger-x)
-        end
-    else collection only
-        PF->>DB: record window without prediction
-    end
-```
-
----
-
-## 7. Sequence · Ingestor with the manager off
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant I as Ingestor
-    participant B as SQLite buffer
-    participant K as Kafka (manager)
-
-    loop every 15 min while the laptop is off
-        I->>I: capture + validate
-        I->>B: store (deterministic id)
-        I-xK: send fails
-    end
-    Note over B: undelivered only: up to 30 days / 1 GB (ADR-05)
-    K-->>I: the manager comes back
-    I->>K: resend in order (in batches)
-    K-->>I: ack
-    I->>B: delete delivered messages
-    Note over K: Gaps longer than the buffer life are<br/>recovered with backfill from the sources.<br/>No predictions for that period.
-```
-
----
-
-## 8. Sequence · Drift and distributed retraining
-Queue mechanism details in ADR-02 ([06_technical_decisions.md](06_technical_decisions.md)).
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant EV as Evaluation (manager)
-    participant PF as Prefect
-    participant K8 as K3s
-    participant GPU as GPU compute
-    participant CPU as CPU compute
-    participant ML as MLflow
-
-    EV->>EV: daily: MAE / rMAE_DA per horizon + PSI<br/>(stored data and predictions only)
-    alt degraded or critical and outside cooldown
-        EV->>PF: retrain_requested
-        PF->>PF: pending order? → deduplicate
-        PF->>K8: neural Job (gpu=true) + trees Job
-        alt nodes available
-            par
-                K8->>GPU: neural
-                GPU->>ML: register + model card
-            and
-                K8->>CPU: trees
-                CPU->>ML: register + model card
-            end
-            PF->>ML: quality gate → challenger-*
-            opt Champion critical and valid candidate
-                PF->>ML: emergency promotion
-                PF->>K8: rolling update
-            end
-        else 0 nodes
-            Note over K8: Jobs Pending = queue
-        end
-    end
-```
-
----
-
-## 9. Sequence · Node onboarding
-
-```mermaid
-sequenceDiagram
-    autonumber
-    actor U as Collaborator
-    participant N as New node
-    participant TS as Tailscale
-    participant G as Manager
-    participant K as K3s server
-
-    U->>N: join-node.sh --role compute | ingestor
-    N->>TS: join the VPN
-    N->>N: detect CPU / RAM / GPU
-    alt compute
-        N->>K: k3s agent (role=compute, gpu=…)
-        loop every 10 s (native K3s)
-            N->>K: renew Lease
-        end
-        K-->>G: node state via kube-state-metrics → Prometheus
-    else ingestor
-        N->>N: venv + pip install mibel-common[ingestor]<br/>+ systemd service with its connectors
-        N->>G: NodeRegistration (sources it provides)
-        loop every 15 min
-            N->>G: data (data arrival is the liveness signal)
-        end
-    end
-    G->>G: recompute operating mode
-```
-
----
-
-## 10. States · Operating modes
-
-```mermaid
-stateDiagram-v2
-    [*] --> CollectionOnly
-    CollectionOnly --> Operational: ≥1 compute node with Champion
-    Operational --> CollectionOnly: 0 compute nodes
-    Operational --> Degraded: a source or ingestor fails
-    Degraded --> Operational: recovered
-    CollectionOnly --> ManagerOff: laptop off
-    Operational --> ManagerOff: laptop off
-    ManagerOff --> CollectionOnly: laptop on (buffers resent)
-    note right of ManagerOff
-        only ingestors work:
-        capture + local buffer
-    end note
-```
-
----
-
-## 11. States · Model lifecycle
-
-```mermaid
-stateDiagram-v2
-    [*] --> Trained
-    Trained --> Rejected: fails the gate
-    Trained --> Challenger: passes → challenger-x
-    Challenger --> Champion: 7 days in shadow, ≥3 % better (weighted) and no segment worse than 1 %
-    Challenger --> Champion: emergency
-    Champion --> ExChampion: replaced
-    ExChampion --> Champion: rollback
-    ExChampion --> Retired: outside the last 5
-    Rejected --> Tombstone: 30 days
-    Retired --> Tombstone: 365 days
-    Tombstone --> [*]
-```
-
----
-
-## 12. Classes · Contracts
+## 5. Contracts (L4)
 
 ```mermaid
 classDiagram
@@ -418,7 +359,7 @@ classDiagram
 
 ---
 
-## 13. Point-in-time data model
+## 6. Point-in-time data model (L4)
 
 ```mermaid
 erDiagram
@@ -489,7 +430,296 @@ erDiagram
 
 ---
 
-## 14. Point-in-time features
+## 7. Deployment · Topology by role
+
+```mermaid
+flowchart LR
+    subgraph ING["Ingestors · 1..N (different sources)"]
+        I1["Pi 3B+<br/>ESIOS · OMIE · Weather · Gas"]
+        I2["Future: ENTSO-E / satellite"]
+        I3["Future: AEMET"]
+    end
+    subgraph MAN["Manager · 1 · strict coordinator"]
+        M["Laptop<br/>data · registry · orchestration · evaluation"]
+    end
+    subgraph CMP["Compute · 0..N"]
+        C1["Desktop<br/>RTX 5060 Ti"]
+        C2["Friend's PC"]
+        C3["VM from any<br/>provider"]
+    end
+    I1 & I2 & I3 -->|"mibel.raw.&lt;source&gt;"| M
+    M -->|"window.ready · Jobs"| C1 & C2 & C3
+    C1 & C2 & C3 -->|"predictions · models"| M
+```
+
+---
+
+## 8. Deployment · Per node
+
+```mermaid
+flowchart TB
+    subgraph VPN["Tailscale / WireGuard VPN"]
+        subgraph NI["Ingestor · systemd, no Docker"]
+            CON["Connector registry<br/>(one per source)"] --> EV["Edge gates DG-E"] --> BUF[("SQLite outbox<br/>undelivered only, ≤ 30 d")] --> PRD["Sink: Kafka"]
+        end
+
+        subgraph NG["Manager · Docker Compose + K3s server (taint)"]
+            KAF[["Kafka KRaft"]]
+            CNS["Consumer<br/>dedup + GE"]
+            DB[("TimescaleDB<br/>point-in-time")]
+            WR["window.ready<br/>detector"]
+            PF["Prefect<br/>+ K8s worker"]
+            MLF["MLflow"]
+            DVC[("DVC remote")]
+            EVA["Evaluation + Deepchecks<br/>(model-free)"]
+            RET["Retention"]
+            OBS["Grafana · Superset"]
+            K3S{{"K3s server<br/>+ Traefik"}}
+        end
+
+        subgraph NC["Compute · K3s agent (role=compute)"]
+            CH["Champion<br/>FastAPI: features + inference"]
+            CL["Challengers<br/>FastAPI"]
+            JOB["Training Jobs"]
+        end
+    end
+
+    PRD --> KAF --> CNS --> DB
+    CNS --> WR --> PF
+    PF -->|"POST /predict t"| K3S
+    K3S --> CH
+    K3S -. "mirroring" .-> CL
+    CH & CL -->|"read PIT features"| DB
+    CH & CL -->|"write predictions"| DB
+    CH & CL -->|"model by alias"| MLF
+    DB --> EVA -->|"retrain_requested"| PF
+    PF -->|"creates Jobs"| K3S --> JOB
+    JOB <--> DVC
+    JOB --> MLF
+    OBS --> DB
+    RET --> DB & MLF & DVC
+```
+
+---
+
+## 9. Dynamic · Streaming data flow
+
+```mermaid
+flowchart LR
+    A["APIs"] --> B["Ingestor<br/>validates"]
+    B -- "invalid" --> Q[["quarantine<br/>+ mibel.dlq"]]
+    B -- "valid" --> C[["mibel.raw.&lt;source&gt;"]]
+    C --> D["Manager<br/>dedup + GE"] --> E[("TimescaleDB<br/>event_time + available_at")]
+    D --> W{{"window t<br/>complete?"}}
+    W -- "yes / timeout" --> R[["window.ready(t)"]]
+    R --> P["Compute: Champion + Challengers<br/>PIT features → t+1…t+H"]
+    E --> P
+    P --> F[("predictions")]
+    E --> G["Parquet + DVC"] --> T["Compute: training"] --> M[("MLflow")]
+    M --> P
+    F --> V["Manager: daily evaluation<br/>+ drift (model-free)"]
+    E --> V
+    V -- "retrain_requested" --> T
+    F --> O["Dashboards"]
+```
+
+---
+
+## 10. Dynamic · One 15-minute window
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant I as Ingestor
+    participant K as Kafka
+    participant C as Consumer (manager)
+    participant DB as TimescaleDB
+    participant PF as Prefect
+    participant T as Traefik
+    participant CH as Champion (compute)
+    participant CL as Challenger (compute)
+
+    Note over I: t = 10:15
+    I->>I: capture ESIOS · OMIE · Weather (validated)
+    I->>K: mibel.raw.esios / omie / openmeteo
+    K->>C: consume
+    C->>DB: upsert (available_at = reception)
+    C->>C: minimum data for t?
+    C->>PF: window.ready(t, missing sources)
+    alt operational mode
+        PF->>T: POST /predict {t}
+        par
+            T->>CH: request
+            CH->>DB: features with available_at ≤ t
+            CH->>CH: check data gates DG-P01…DG-P06 per segment
+            alt enough data
+                CH->>DB: 8 predictions (alias champion)
+            else not enough data
+                CH->>DB: record "no prediction" + reason
+            end
+        and
+            T-)CL: mirrored copy
+            CL->>DB: 8 predictions (alias challenger-x)
+        end
+    else collection only
+        PF->>DB: record window without prediction
+    end
+```
+
+---
+
+## 11. Dynamic · Ingestor with the manager off
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant I as Ingestor
+    participant B as SQLite buffer
+    participant K as Kafka (manager)
+
+    loop every 15 min while the laptop is off
+        I->>I: capture + validate
+        I->>B: store (deterministic id)
+        I-xK: send fails
+    end
+    Note over B: undelivered only: up to 30 days / 1 GB (ADR-05)
+    K-->>I: the manager comes back
+    I->>K: resend in order (in batches)
+    K-->>I: ack
+    I->>B: delete delivered messages
+    Note over K: Gaps longer than the buffer life are<br/>recovered with backfill from the sources.<br/>No predictions for that period.
+```
+
+---
+
+## 12. Dynamic · Drift and distributed retraining
+
+Queue mechanism details in ADR-02 ([06_technical_decisions.md](06_technical_decisions.md)).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant EV as Evaluation (manager)
+    participant PF as Prefect
+    participant K8 as K3s
+    participant GPU as GPU compute
+    participant CPU as CPU compute
+    participant ML as MLflow
+
+    EV->>EV: daily: MAE / rMAE_DA per horizon + PSI<br/>(stored data and predictions only)
+    alt degraded or critical and outside cooldown
+        EV->>PF: retrain_requested
+        PF->>PF: pending order? → deduplicate
+        PF->>K8: neural Job (gpu=true) + trees Job
+        alt nodes available
+            par
+                K8->>GPU: neural
+                GPU->>ML: register + model card
+            and
+                K8->>CPU: trees
+                CPU->>ML: register + model card
+            end
+            PF->>ML: quality gate → challenger-*
+            opt Champion critical and valid candidate
+                PF->>ML: emergency promotion
+                PF->>K8: rolling update
+            end
+        else 0 nodes
+            Note over K8: Jobs Pending = queue
+        end
+    end
+```
+
+---
+
+## 13. Dynamic · Node onboarding
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as Collaborator
+    participant N as New node
+    participant TS as Tailscale
+    participant G as Manager
+    participant K as K3s server
+
+    U->>N: join-node.sh --role compute | ingestor
+    N->>TS: join the VPN
+    N->>N: detect CPU / RAM / GPU
+    alt compute
+        N->>K: k3s agent (role=compute, gpu=…)
+        loop every 10 s (native K3s)
+            N->>K: renew Lease
+        end
+        K-->>G: node state via kube-state-metrics → Prometheus
+    else ingestor
+        N->>N: venv + pip install mibel-common[ingestor]<br/>+ systemd service with its connectors
+        N->>G: NodeRegistration (sources it provides)
+        loop every 15 min
+            N->>G: data (data arrival is the liveness signal)
+        end
+    end
+    G->>G: recompute operating mode
+```
+
+---
+
+## 14. States · Operating modes
+
+```mermaid
+stateDiagram-v2
+    [*] --> CollectionOnly
+    CollectionOnly --> Operational: ≥1 compute node with Champion
+    Operational --> CollectionOnly: 0 compute nodes
+    Operational --> Degraded: a source or ingestor fails
+    Degraded --> Operational: recovered
+    CollectionOnly --> ManagerOff: laptop off
+    Operational --> ManagerOff: laptop off
+    ManagerOff --> CollectionOnly: laptop on (buffers resent)
+    note right of ManagerOff
+        only ingestors work:
+        capture + local buffer
+    end note
+```
+
+---
+
+## 15. States · Model lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> Trained
+    Trained --> Rejected: fails the gate
+    Trained --> Challenger: passes → challenger-x
+    Challenger --> Champion: 7 days in shadow, ≥3 % better (weighted) and no segment worse than 1 %
+    Challenger --> Champion: emergency
+    Champion --> ExChampion: replaced
+    ExChampion --> Champion: rollback
+    ExChampion --> Retired: outside the last 5
+    Rejected --> Tombstone: 30 days
+    Retired --> Tombstone: 365 days
+    Tombstone --> [*]
+```
+
+---
+
+## 16. Domain · MIBEL markets over time
+
+What is known and when, for delivery day D (all markets use 15-min periods since Oct-2025).
+
+```mermaid
+flowchart LR
+    A["D−1 12:00<br/>DAY-AHEAD auction<br/>→ 96 prices for D"] --> B["D−1 15:00<br/>IDA1"]
+    B --> C["D−1 22:00<br/>IDA2"]
+    C --> E["D 10:00<br/>IDA3<br/>(second half of D)"]
+    A -.-> CONT["CONTINUOUS INTRADAY<br/>from D−1 until ~1 h<br/>before each quarter"]
+    CONT --> T(["🎯 Target:<br/>weighted average<br/>of each quarter"])
+    A --> R(["📏 Baseline to beat:<br/>day-ahead price"])
+```
+
+---
+
+## 17. Domain · Point-in-time features
 
 ```mermaid
 flowchart LR
@@ -513,7 +743,7 @@ flowchart LR
 
 ---
 
-## 15. Market logic
+## 18. Domain · Market logic
 
 ```mermaid
 flowchart TD
@@ -526,7 +756,7 @@ flowchart TD
 
 ---
 
-## 16. Future evolution
+## 19. Future evolution
 
 ```mermaid
 flowchart LR
@@ -548,7 +778,7 @@ flowchart LR
 
 ---
 
-## 17. Repository structure
+## 20. Repository structure
 
 ```text
 mibel-ops/

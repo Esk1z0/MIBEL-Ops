@@ -3,7 +3,7 @@
 Plain dataclasses with ``__slots__`` (no pandas, no pydantic) keep memory and start-up time low on
 a Raspberry Pi (NFR-02, ADR-05).
 
-Wire contract ``mibel.observations/1`` (docs/03_diagrams.md §12, ADR-05 §5.3): one message per
+Wire contract ``mibel.observations/1`` (docs/03_diagrams.md §5, ADR-05 §5.3): one message per
 (source, dataset, fetch) batch, carrying its lineage and compact rows::
 
     {"contract", "batch_id", "ingestor", "source", "dataset", "nature", "mode", "created_at",

@@ -1,6 +1,6 @@
 # mibel_common
 
-Shared package installed on the **manager and compute nodes** (the ingestor is self-contained, ADR-05; it shares only the versioned wire contract `mibel.observations/1`). See [docs/03_diagrams.md](../../docs/03_diagrams.md) §12 and §17, and user story US-01 in [docs/02_user_stories.md](../../docs/02_user_stories.md).
+Shared package installed on the **manager and compute nodes** (the ingestor is self-contained, ADR-05; it shares only the versioned wire contract `mibel.observations/1`). See [docs/03_diagrams.md](../../docs/03_diagrams.md) §5 and §20, and user story US-01 in [docs/02_user_stories.md](../../docs/02_user_stories.md).
 
 | Module | Content | Installed on |
 |---|---|---|

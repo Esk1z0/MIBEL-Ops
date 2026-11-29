@@ -8,7 +8,7 @@ Distributed MLOps platform that **forecasts, every 15 minutes, the price of the 
 |---|---|
 | [01_requirements.md](01_requirements.md) | Vision, measurable goals, target variable, roles and operating modes, 19 functional and 12 non-functional requirements, risks and future work |
 | [02_user_stories.md](02_user_stories.md) | 1 exploration task + 13 coarse-grained user stories and release plan R0–R5 |
-| [03_diagrams.md](03_diagrams.md) | 16 Mermaid diagrams and repository structure by node (`venv` + `pip`) |
+| [03_diagrams.md](03_diagrams.md) | C4 architecture (L1 context, L2 containers, L3 components, L4 contracts), deployment, dynamic and state diagrams in Mermaid, and the repository structure by node |
 | [04_retention_policy.md](04_retention_policy.md) | Retention of data, models and artifacts; 200 GB budget; overflow to Google Drive |
 | [05_data_sources.md](05_data_sources.md) | Study of free data sources (OMIE, ESIOS, REData, ENTSO-E, Open-Meteo, MIBGAS, AEMET) |
 | [06_technical_decisions.md](06_technical_decisions.md) | Decision log and accepted ADR-01 to ADR-05: Compose + K3s, Job queue with native K3s node liveness, ONNX only, 8 quarters (nowcast/forecast, extensible), ingestor architecture |
