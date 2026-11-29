@@ -116,7 +116,7 @@ flowchart LR
 
 ## 3. Containers (L2)
 
-Split in two diagrams to keep them readable; TimescaleDB and the consumer appear in both. Only the ingestor and its outbox are built; Kafka, TimescaleDB, Prometheus, Grafana and kafka-ui are being deployed in increment M1 ([STATUS](STATUS.md)).
+Split in two diagrams to keep them readable; TimescaleDB and the consumer appear in both. Built: the ingestor and its outbox, and the manager services deployed in increment M1 with Docker Compose (Kafka, TimescaleDB, Prometheus, Grafana, kafka-ui; [nodes/manager/deploy/](../nodes/manager/deploy/docker-compose.yml)). The consumer, the tables it writes and the dashboards come in M2–M4 ([STATUS](STATUS.md)).
 
 ### 3.1 Ingestion and observability
 
@@ -140,13 +140,13 @@ flowchart LR
     end
 
     subgraph NM["Manager node"]
-        KAF[["Kafka<br/><i>[Container: apache/kafka, KRaft]</i><br/>Topics mibel.raw.&lt;source&gt; and mibel.dlq"]]:::planned
+        KAF[["Kafka<br/><i>[Container: apache/kafka 4.4, KRaft]</i><br/>Topics mibel.raw.&lt;source&gt; and mibel.dlq"]]:::container
         CNS["Consumer<br/><i>[Container: Python, mibel-manager]</i><br/>Deduplicates, validates and stores batches"]:::planned
-        DB[("TimescaleDB<br/><i>[Container: PostgreSQL + Timescale]</i><br/>Point-in-time observations, lineage, DLQ events")]:::planned
-        PROM["Prometheus<br/><i>[Container]</i><br/>Collects node metrics"]:::planned
-        GRAF["Grafana<br/><i>[Container]</i><br/>Ingestion and lineage dashboards"]:::planned
+        DB[("TimescaleDB<br/><i>[Container: TimescaleDB 2.31, PostgreSQL 18]</i><br/>Point-in-time observations, lineage, DLQ events")]:::container
+        PROM["Prometheus<br/><i>[Container: Prometheus 3.16]</i><br/>Collects node metrics"]:::container
+        GRAF["Grafana<br/><i>[Container: Grafana OSS 13.2]</i><br/>Ingestion and lineage dashboards"]:::container
         SUP["Superset<br/><i>[Container]</i><br/>Data exploration dashboards"]:::planned
-        KUI["kafka-ui<br/><i>[Container]</i><br/>Topic inspection, development only"]:::planned
+        KUI["kafka-ui<br/><i>[Container: kafbat/kafka-ui 1.5]</i><br/>Topic inspection, development only"]:::container
     end
 
     ING -->|"downloads · HTTPS: JSON, CSV, XML, XLSX"| SRC
@@ -177,7 +177,7 @@ flowchart LR
     classDef removed fill:#f8d7da,stroke:#dc3545,stroke-width:3px,stroke-dasharray:6 4,color:#000
     subgraph NM["Manager node"]
         CNS["Consumer<br/><i>[Container: Python, mibel-manager]</i><br/>Detects complete windows"]:::planned
-        DB[("TimescaleDB<br/><i>[Container: PostgreSQL + Timescale]</i><br/>Point-in-time data and predictions")]:::planned
+        DB[("TimescaleDB<br/><i>[Container: TimescaleDB 2.31, PostgreSQL 18]</i><br/>Point-in-time data and predictions")]:::container
         PF["Prefect<br/><i>[Container: Prefect + K8s worker]</i><br/>Orchestrates prediction, retraining<br/>and dataset export flows"]:::planned
         EVA["Evaluation<br/><i>[Container: Python, Deepchecks]</i><br/>Daily metrics, drift and health states"]:::planned
         RET["Retention<br/><i>[Container: Python]</i><br/>Purges by policy, dry-run by default"]:::planned
@@ -226,8 +226,8 @@ flowchart TB
     CFG[("ingestor.yaml · quality.yaml<br/><i>[Config files: YAML]</i><br/>+ environment variables and secrets")]:::external
     SRC["Market and weather sources<br/><i>[External]</i>"]:::external
     OUT[("Outbox<br/><i>[Container: SQLite]</i>")]:::container
-    KAF[["Kafka<br/><i>[Container]</i>"]]:::planned
-    PROM["Prometheus<br/><i>[Container]</i>"]:::planned
+    KAF[["Kafka<br/><i>[Container]</i>"]]:::container
+    PROM["Prometheus<br/><i>[Container]</i>"]:::container
 
     subgraph ING["Ingestor · [Container: Python, systemd]"]
         CLI["cli<br/><i>[Component: argparse]</i><br/>Commands run · once · backfill · check · sources"]:::component
