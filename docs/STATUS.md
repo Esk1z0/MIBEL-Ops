@@ -4,7 +4,7 @@
 > update it in the same change whenever the state changes ([AGENTS.md](../AGENTS.md) §7). Work follows
 > the incremental flow of [AGENTS.md](../AGENTS.md) §9: plan first, then one class at a time.
 
-**Last updated:** 2026-11-24 · **Active branch:** `main` (next: `feat/manager-streaming`)
+**Last updated:** 2026-11-24 · **Active branch:** `feat/manager-streaming`
 
 ## Now
 - Ingestor merged into `main` (PR #1). The ingestor under systemd on the Pi waits until the manager can receive data.
@@ -12,6 +12,9 @@
   M1 Docker Compose (Kafka, TimescaleDB, Prometheus, Grafana, kafka-ui for development) ·
   M2 DB schema (observations, ingest_batches, dlq_events) · M3 consumer, class by class ·
   M4 Prometheus scraping + Grafana ingestion dashboard with lineage · M5 the Pi connected (after Kafka security).
+- **M1 in review:** [nodes/manager/deploy/docker-compose.yml](../nodes/manager/deploy/docker-compose.yml) runs on the desktop
+  (2026-11-24): all services up, Kafka produce/consume round trip OK, TimescaleDB 2.31.0 with the `timescale` license,
+  ~1.3 GB RAM in total with kafka-ui. Pending: the ingestor's Kafka sink against this broker.
 
 ## Machines
 | Role | Machine | Use now |

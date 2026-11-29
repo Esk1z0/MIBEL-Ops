@@ -18,4 +18,17 @@ References: FR-07 … FR-14 in [docs/01_requirements.md](../../docs/01_requireme
 | `dashboards/` | `grafana/` and `superset/` definitions (versioned, no secrets) |
 | `deploy/` | `docker-compose.yml`, K3s server configuration, Traefik |
 
-Status: **empty**.
+## Run the services (development)
+From `nodes/manager/deploy/`: `cp .env.example .env`, set the passwords, then `docker compose up -d`
+(add `--profile dev` for kafka-ui). Everything listens on `127.0.0.1` only and Kafka has no authentication:
+development only, Kafka security comes before any real ingestor connects (A-29).
+
+| Service | Image | Local address |
+|---|---|---|
+| Kafka (KRaft, one node, 7-day retention) | `apache/kafka:4.4.0` | `localhost:9092` (containers: `kafka:19092`) |
+| TimescaleDB Community (PostgreSQL 18) | `timescale/timescaledb:2.31.0-pg18` | `localhost:5432` |
+| Prometheus (15-day retention) | `prom/prometheus:v3.16.0` | http://localhost:9090 |
+| Grafana OSS | `grafana/grafana:13.2.6` | http://localhost:3000 |
+| kafka-ui (`dev` profile only) | `kafbat/kafka-ui:v1.5.0` | http://localhost:8080 |
+
+Status: **M1** (services in Docker Compose) of the streaming phase; see [docs/STATUS.md](../../docs/STATUS.md).
