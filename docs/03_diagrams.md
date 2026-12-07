@@ -8,7 +8,7 @@ Contents
 1. [How to read these diagrams](#1-how-to-read-these-diagrams)
 2. [System context (L1)](#2-system-context-l1)
 3. [Containers (L2)](#3-containers-l2)
-4. [Components · Ingestor (L3)](#4-components--ingestor-l3)
+4. [Components (L3)](#4-components-l3): [4.1 Ingestor](#41-ingestor) · [4.2 Consumer](#42-consumer) *(plan M2–M3)*
 5. [Contracts (L4)](#5-contracts-l4)
 6. [Point-in-time data model (L4)](#6-point-in-time-data-model-l4)
 7. [Deployment · Topology by role](#7-deployment--topology-by-role)
@@ -36,7 +36,7 @@ The architecture follows the [C4 model](https://c4model.com): the same system dr
 |---|---|---|
 | **L1** · System context | What the system is, who uses it, which external systems it talks to | [2](#2-system-context-l1) |
 | **L2** · Containers | Which runnable units and data stores exist, their technology and protocols | [3](#3-containers-l2) |
-| **L3** · Components | How one container is organised inside | [4](#4-components--ingestor-l3) (ingestor) · manager and compute: drawn when they are planned |
+| **L3** · Components | How one container is organised inside | [4.1](#41-ingestor) ingestor · [4.2](#42-consumer) consumer · other manager and compute containers: drawn when they are planned |
 | **L4** · Code | Data contracts and key classes only | [5](#5-contracts-l4), [6](#6-point-in-time-data-model-l4) |
 | Deployment | Which container runs on which machine | [7](#7-deployment--topology-by-role), [8](#8-deployment--per-node) |
 | Dynamic | How the parts collaborate at run time in one scenario | [9](#9-dynamic--streaming-data-flow) to [13](#13-dynamic--node-onboarding) |
@@ -135,13 +135,13 @@ flowchart LR
     TEAM["Team<br/><i>[Person]</i>"]:::person
 
     subgraph NI["Ingestor node · 1..N"]
-        ING["Ingestor<br/><i>[Container: Python, systemd]</i><br/>Captures, validates (DG-E) and delivers<br/>curated observations with lineage<br/>zoom: §4"]:::container
+        ING["Ingestor<br/><i>[Container: Python, systemd]</i><br/>Captures, validates (DG-E) and delivers<br/>curated observations with lineage<br/>zoom: §4.1"]:::container
         OUT[("Outbox<br/><i>[Container: SQLite]</i><br/>Undelivered batches ≤ 30 d / 1 GB,<br/>change detection, quarantine")]:::container
     end
 
     subgraph NM["Manager node"]
         KAF[["Kafka<br/><i>[Container: apache/kafka 4.4, KRaft]</i><br/>Topics mibel.raw.&lt;source&gt; and mibel.dlq"]]:::container
-        CNS["Consumer<br/><i>[Container: Python, mibel-manager]</i><br/>Deduplicates, validates and stores batches"]:::planned
+        CNS["Consumer<br/><i>[Container: Python, mibel-manager]</i><br/>Applies DB migrations on start; deduplicates,<br/>validates and stores batches<br/>zoom: §4.2"]:::planned
         DB[("TimescaleDB<br/><i>[Container: TimescaleDB 2.31, PostgreSQL 18]</i><br/>Point-in-time observations, lineage, DLQ events")]:::container
         PROM["Prometheus<br/><i>[Container: Prometheus 3.16]</i><br/>Collects node metrics"]:::container
         GRAF["Grafana<br/><i>[Container: Grafana OSS 13.2]</i><br/>Ingestion and lineage dashboards"]:::container
@@ -154,7 +154,8 @@ flowchart LR
     ING -->|"publishes mibel.observations/1 and mibel.dlq/1 · Kafka, JSON"| KAF
     PROM -->|"scrapes /metrics · HTTP over the VPN"| ING
     CNS -->|"consumes batches · Kafka"| KAF
-    CNS -->|"writes observations, ingest_batches, dlq_events · SQL"| DB
+    CNS -->|"migrates schema · writes observations, ingest_batches, dlq_events · SQL"| DB
+    TEAM -.->|"queries read-only as guest · SQL"| DB
     GRAF -->|"queries metrics · PromQL"| PROM
     GRAF -->|"queries data and lineage · SQL"| DB
     SUP -->|"queries wide views · SQL"| DB
@@ -208,7 +209,9 @@ flowchart LR
 
 ---
 
-## 4. Components · Ingestor (L3)
+## 4. Components (L3)
+
+### 4.1 Ingestor
 
 Zoom into the **Ingestor** container of [§3.1](#31-ingestion-and-observability). Built and in line with the code of [nodes/ingestor/](../nodes/ingestor/README.md) (ADR-05). `model` (data types and wire contract), `settings`, `logs` and `metrics` are used by almost every component and only appear where they talk to something outside the container.
 
@@ -276,6 +279,78 @@ flowchart TB
 | sinks | [sinks.py](../nodes/ingestor/src/mibel_ingestor/sinks.py) | [§5 Contracts](#5-contracts-l4) |
 | metrics | [metrics.py](../nodes/ingestor/src/mibel_ingestor/metrics.py) | ADR-05 |
 | model *(shared types)* | [model.py](../nodes/ingestor/src/mibel_ingestor/model.py) | wire contract `mibel.observations/1`, ADR-05 §5.3 |
+
+### 4.2 Consumer
+
+**Plan of increments M2 (storage, under review) and M3 (consumer loop).** Zoom into the **Consumer** container of [§3.1](#31-ingestion-and-observability), package `mibel-manager` in `nodes/manager/src/mibel_manager/` (A-29). M2 builds what creates the database: settings, migrations and read-only roles, runnable by hand with `mibel-manager migrate`. In M3 the container runs `migrate` on start, then consumes (decision A-31).
+
+```mermaid
+flowchart TB
+    classDef person fill:#08427b,stroke:#052e56,color:#fff
+    classDef system fill:#1168bd,stroke:#0b4884,color:#fff
+    classDef external fill:#8a8a8a,stroke:#6b6b6b,color:#fff
+    classDef container fill:#438dd5,stroke:#2e6295,color:#fff
+    classDef component fill:#85bbf0,stroke:#5d82a8,color:#000
+    classDef planned fill:#ffffff,stroke:#438dd5,stroke-dasharray:6 4,color:#000
+    classDef new fill:#d4edda,stroke:#28a745,stroke-width:3px,color:#000
+    classDef changed fill:#fff3cd,stroke:#e0a800,stroke-width:3px,color:#000
+    classDef removed fill:#f8d7da,stroke:#dc3545,stroke-width:3px,stroke-dasharray:6 4,color:#000
+    ENV[(".env · environment<br/><i>[Config: POSTGRES_*, GUEST_DB_PASSWORD]</i><br/>Connection and role passwords")]:::external
+    DB[("TimescaleDB<br/><i>[Container: TimescaleDB 2.31, PostgreSQL 18]</i>")]:::container
+    KAF[["Kafka<br/><i>[Container]</i>"]]:::container
+
+    subgraph CNS["Consumer · [Container: Python, mibel-manager]"]
+        CLI["cli<br/><i>[Component: argparse]</i><br/>mibel-manager migrate [--status] · consume (M3)"]:::new
+        SET["settings<br/><i>[Component]</i><br/>DatabaseSettings from the environment,<br/>passwords never logged"]:::new
+        MGR["storage.migrations<br/><i>[Component: psycopg 3]</i><br/>Migrator: discovers, checks and applies<br/>migrations in order, one transaction each"]:::new
+        SQL[("storage/sql<br/><i>[Component: SQL files]</i><br/>0001_streaming_schema.sql …")]:::new
+        ROL["storage.roles<br/><i>[Component: psycopg 3]</i><br/>Ensures read-only login roles (guest;<br/>grafana in M4) with passwords from the env"]:::new
+        LOOP["consumer loop<br/><i>[Component: confluent-kafka]</i><br/>Parse contract, dedup, store, commit offsets"]:::planned
+    end
+
+    CLI -->|"loads"| SET
+    SET -->|"reads"| ENV
+    CLI -->|"migrate: runs or reports"| MGR
+    CLI -->|"migrate: after migrations"| ROL
+    MGR -->|"reads files, checks order and checksums"| SQL
+    MGR -->|"advisory lock, applies pending,<br/>records in schema_migrations · SQL"| DB
+    ROL -->|"CREATE/ALTER ROLE, grants SELECT · SQL"| DB
+    CLI -.->|"consume (M3)"| LOOP
+    LOOP -.->|"consumes · Kafka"| KAF
+    LOOP -.->|"inserts ON CONFLICT DO NOTHING · SQL"| DB
+```
+
+| Component | Code (planned) | Responsibility |
+|---|---|---|
+| cli | `mibel_manager/cli.py` | Entry point; `migrate --status` lists applied and pending migrations without changing anything |
+| settings | `mibel_manager/settings.py` | `DatabaseSettings` from `POSTGRES_HOST/PORT/DB/USER/PASSWORD` (same names as the Compose `.env`) and role passwords |
+| storage.migrations | `mibel_manager/storage/migrations.py` | `Migration`, `discover_migrations`, `Migrator` (`status`, `apply_pending`), `MigrationError` |
+| storage/sql | `mibel_manager/storage/sql/NNNN_<name>.sql` | Forward-only migrations; an applied file must never change (checksum). They create the group role `mibel_readonly` (no login, `SELECT` only) |
+| storage.roles | `mibel_manager/storage/roles.py` | Creates or updates login roles that are members of `mibel_readonly`; passwords come only from the environment, never from SQL files |
+
+**Run-time flow** (one run of `mibel-manager migrate`, by hand in M2 and on container start from M3):
+
+```mermaid
+sequenceDiagram
+    participant U as Maintainer / container start
+    participant C as cli
+    participant M as Migrator
+    participant R as roles
+    participant D as TimescaleDB
+    U->>C: mibel-manager migrate
+    C->>M: apply_pending()
+    M->>M: discover NNNN_*.sql, refuse gaps or duplicates
+    M->>D: pg_advisory_lock (one migrator at a time)
+    M->>D: create schema_migrations if missing, read applied versions
+    M->>M: compare checksums of applied files (edited file → MigrationError)
+    loop each pending migration, in order
+        M->>D: BEGIN · run SQL · INSERT schema_migrations · COMMIT
+    end
+    M->>D: pg_advisory_unlock
+    C->>R: ensure_readonly_roles()
+    R->>D: CREATE or ALTER ROLE guest LOGIN PASSWORD … IN ROLE mibel_readonly
+    C-->>U: exit 0 (or 1 with the failing step)
+```
 
 ---
 
@@ -364,13 +439,47 @@ classDiagram
 ```mermaid
 erDiagram
     OBSERVATIONS {
-        text source PK
-        text variable PK
-        text node PK
-        timestamptz event_time PK
-        timestamptz available_at PK
+        text id PK "row id from the wire contract"
+        timestamptz event_time PK "hypertable time column"
+        text source
+        text variable
+        text node
+        timestamptz available_at "NOT NULL, point-in-time"
         float value
-        text ingestor_id
+        text unit
+        text batch_id FK
+        timestamptz ingested_at "stored at, for latency"
+    }
+    INGEST_BATCHES {
+        text batch_id PK
+        text contract
+        text ingestor
+        text source
+        text dataset
+        text nature
+        text mode
+        timestamptz created_at
+        timestamptz received_at
+        int row_count
+        jsonb lineage
+    }
+    DLQ_EVENTS {
+        bigint dlq_id PK
+        text ingestor UK
+        text source UK
+        text dataset UK
+        text rule UK
+        timestamptz created_at UK
+        text reason
+        int rejected_count
+        jsonb samples
+        timestamptz received_at
+    }
+    SCHEMA_MIGRATIONS {
+        int version PK
+        text name
+        text checksum
+        timestamptz applied_at
     }
     FORECASTS {
         text source PK
@@ -421,10 +530,20 @@ erDiagram
 
     SOURCES ||--o{ OBSERVATIONS : "defines"
     SOURCES ||--o{ FORECASTS : "defines"
+    INGEST_BATCHES ||--o{ OBSERVATIONS : "lineage of"
     NODES ||--o{ PREDICTIONS : "generates"
     PREDICTIONS }o--|| MODEL_EVAL_DAILY : "summarised in"
     OBSERVATIONS ||--o{ MODEL_EVAL_DAILY : "ground truth (continuous price)"
+
+    classDef new fill:#d4edda,stroke:#28a745,stroke-width:3px,color:#000
+    classDef changed fill:#fff3cd,stroke:#e0a800,stroke-width:3px,color:#000
+    classDef removed fill:#f8d7da,stroke:#dc3545,stroke-width:3px,stroke-dasharray:6 4,color:#000
+    class INGEST_BATCHES,DLQ_EVENTS,SCHEMA_MIGRATIONS new
+    class OBSERVATIONS changed
+    class FORECASTS removed
 ```
+
+**Plan of increment M2 (under review):** *new* `INGEST_BATCHES` (lineage of each `mibel.observations/1` batch), `DLQ_EVENTS` (`mibel.dlq/1` messages) and `SCHEMA_MIGRATIONS`; *changed* `OBSERVATIONS`: keyed by the wire-contract `id` (deduplication with `ON CONFLICT DO NOTHING`), hypertable on `event_time`, with `unit`, `batch_id` and `ingested_at`; *removed* `FORECASTS`: forecasts are stored as observations whose `available_at` is the issue time (decision pending). The other tables are not part of M2.
 
 > The **long format** (`source, variable, node`) means a new ingestor with new sources needs no migrations; registering the source in `SOURCES` is enough. Wide views are created for Superset.
 

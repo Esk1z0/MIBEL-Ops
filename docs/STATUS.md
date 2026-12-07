@@ -4,7 +4,7 @@
 > update it in the same change whenever the state changes ([AGENTS.md](../AGENTS.md) §7). Work follows
 > the incremental flow of [AGENTS.md](../AGENTS.md) §9: plan first, then one class at a time.
 
-**Last updated:** 2026-11-25 · **Active branch:** `feat/manager-streaming`
+**Last updated:** 2026-12-07 · **Active branch:** `feat/manager-streaming`
 
 ## Now
 - Ingestor merged into `main` (PR #1). The ingestor under systemd on the Pi waits until the manager can receive data.
@@ -12,12 +12,16 @@
   M1 Docker Compose (Kafka, TimescaleDB, Prometheus, Grafana, kafka-ui for development) ·
   M2 DB schema (observations, ingest_batches, dlq_events) · M3 consumer, class by class ·
   M4 Prometheus scraping + Grafana ingestion dashboard with lineage · M5 the Pi connected (after Kafka security).
-- **M1 in review:** [nodes/manager/deploy/docker-compose.yml](../nodes/manager/deploy/docker-compose.yml) runs on the desktop
-  (2026-11-24): all services up, Kafka produce/consume round trip OK, TimescaleDB 2.31.0 with the `timescale` license,
-  ~1.3 GB RAM in total with kafka-ui. Pending: the ingestor's Kafka sink against this broker.
+- **M1 done:** [nodes/manager/deploy/docker-compose.yml](../nodes/manager/deploy/docker-compose.yml) runs on the desktop:
+  all services up, TimescaleDB 2.31.0 with the `timescale` license, ~1.3 GB RAM with kafka-ui. The ingestor's Kafka
+  sink was tested against it (2026-11-30, `once` in test mode): 20 of 21 jobs OK, 2,976 rows in 20 messages on
+  `mibel.raw.<source>`, messages match `mibel.observations/1`, no token in the logs.
+- **M2 in progress** (decisions A-31): `mibel-manager` package, settings, SQL migrations, schema (`observations`,
+  `ingest_batches`, `dlq_events`) and read-only roles (`guest`). Plan in [03_diagrams.md §4.2](03_diagrams.md#42-consumer)
+  and [§6](03_diagrams.md#6-point-in-time-data-model-l4).
 - **C4 architecture in review** (A-30, [AGENTS.md](../AGENTS.md) §10): [03_diagrams.md](03_diagrams.md) renumbered by zoom
   level, new L1 context, L2 containers and the **L3 of the ingestor as pilot**; skill `c4-plan`. From now on every plan
-  starts with its C4 diagrams. The manager L3 will be drawn as the plan of M3 (consumer), not before.
+  starts with its C4 diagrams. The consumer L3 is drawn as the plan of M2–M3 (§4.2).
 
 ## Machines
 | Role | Machine | Use now |
@@ -58,7 +62,7 @@ In this order; each item starts with a plan to be confirmed ([AGENTS.md](../AGEN
 | Kafka security | Authentication/TLS for Kafka; **required before the Pi connects** (A-29) | Before M5 |
 
 ## Not verified yet
-- Kafka sink (`confluent-kafka`) against a real broker: comes with the manager.
+- Kafka sink (`confluent-kafka`) from the Pi (aarch64, Python 3.14); tested only on the desktop against the local broker.
 - systemd unit of the ingestor on the Pi.
 - ENTSO-E A03 filling with document types other than A11 flows.
 
