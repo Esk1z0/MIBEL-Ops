@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import TypedDict
 
 
 # ##################################################################################################
@@ -42,6 +43,16 @@ MAX_PORT = 65535
 # ##################################################################################################
 
 
+class ConnectionKwargs(TypedDict):
+    """Keyword arguments of ``psycopg.connect``; typed so mypy checks them against its signature."""
+
+    host: str
+    port: int
+    dbname: str
+    user: str
+    password: str
+
+
 class ConfigError(Exception):
     """The environment does not describe a usable configuration."""
 
@@ -56,7 +67,7 @@ class DatabaseSettings:
     user: str
     password: str = field(repr=False)
 
-    def connection_kwargs(self) -> dict[str, str | int]:
+    def connection_kwargs(self) -> ConnectionKwargs:
         """Return the keyword arguments for ``psycopg.connect``.
 
         Separate arguments instead of a URL, so the password never ends up in a string that could be

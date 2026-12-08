@@ -8,7 +8,7 @@ References: FR-07 … FR-14 in [docs/01_requirements.md](../../docs/01_requireme
 |---|---|
 | `consumer/` | Kafka → dedup → batch Great Expectations → TimescaleDB; emits `mibel.window.ready` |
 | `expectations/` | Great Expectations suites (data gates DG-G) |
-| `storage/` | DB migrations, compression, continuous aggregates, wide views |
+| `src/mibel_manager/storage/` | Python package `mibel-manager`: SQL migrations (`sql/NNNN_*.sql`) and their migrator; later read-only roles, compression, continuous aggregates, wide views |
 | `dataset/` | Parquet export + DVC |
 | `registry/` | MLflow aliases, quality gate, promotion, rollback |
 | `orchestration/` | Prefect flows and automations |

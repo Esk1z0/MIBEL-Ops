@@ -4,7 +4,7 @@
 > update it in the same change whenever the state changes ([AGENTS.md](../AGENTS.md) §7). Work follows
 > the incremental flow of [AGENTS.md](../AGENTS.md) §9: plan first, then one class at a time.
 
-**Last updated:** 2026-12-07 · **Active branch:** `feat/manager-streaming`
+**Last updated:** 2026-12-08 · **Active branch:** `feat/manager-streaming`
 
 ## Now
 - Ingestor merged into `main` (PR #1). The ingestor under systemd on the Pi waits until the manager can receive data.
@@ -19,6 +19,14 @@
 - **M2 in progress** (decisions A-31): `mibel-manager` package, settings, SQL migrations, schema (`observations`,
   `ingest_batches`, `dlq_events`) and read-only roles (`guest`). Plan in [03_diagrams.md §4.2](03_diagrams.md#42-consumer)
   and [§6](03_diagrams.md#6-point-in-time-data-model-l4).
+  - Built: `settings` (`DatabaseSettings` from the Compose `.env` variables), `storage.migrations` (`discover_migrations`,
+    `Migrator` with advisory lock, checksums, one transaction per migration; a missing SQL directory is an error) and
+    migration `0001_streaming_schema.sql` (hypertable `observations` with 7-day chunks, `ingest_batches`, `dlq_events`,
+    group role `mibel_readonly`). The SQL files ship with the package (`package-data`, checked in a built wheel).
+  - Next: `storage.roles` (login role `guest` from `GUEST_DB_PASSWORD`), then `cli.py` (`mibel-manager migrate
+    [--status] [--env-file]`, with an `.env` reader in `settings`), then README, as-built diagrams and closing M2.
+  - Tests: 40 passing (ruff, `mypy --strict` clean); integration tests run against the Compose TimescaleDB in one
+    throwaway `mibel_test_*` database per test. Migration `0001` not applied to the real `mibel` database yet.
 - **C4 architecture in review** (A-30, [AGENTS.md](../AGENTS.md) §10): [03_diagrams.md](03_diagrams.md) renumbered by zoom
   level, new L1 context, L2 containers and the **L3 of the ingestor as pilot**; skill `c4-plan`. From now on every plan
   starts with its C4 diagrams. The consumer L3 is drawn as the plan of M2–M3 (§4.2).
@@ -65,6 +73,8 @@ In this order; each item starts with a plan to be confirmed ([AGENTS.md](../AGEN
 - Kafka sink (`confluent-kafka`) from the Pi (aarch64, Python 3.14); tested only on the desktop against the local broker.
 - systemd unit of the ingestor on the Pi.
 - ENTSO-E A03 filling with document types other than A11 flows.
+- Manager migrations on the real `mibel` database (only on throwaway test databases). The tests left the server-wide
+  group role `mibel_readonly` (no login, no privileges on `mibel`) in the Compose TimescaleDB.
 
 ## Test evidence
 - Benchmarks and how to run them: [nodes/ingestor/benchmarks/README.md](../nodes/ingestor/benchmarks/README.md)
