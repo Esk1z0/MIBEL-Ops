@@ -2,9 +2,18 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
-from mibel_manager.settings import ConfigError, DatabaseSettings, load_database_settings, read_secret
+from mibel_manager.settings import (
+    ConfigError,
+    DatabaseSettings,
+    load_database_settings,
+    merge_environment,
+    read_env_file,
+    read_secret,
+)
 
 
 FAKE_PASSWORD = "FAKE-PASSWORD-123"
@@ -73,3 +82,33 @@ def test_placeholder_password_is_refused() -> None:
 def test_invalid_port_is_a_config_error(port: str) -> None:
     with pytest.raises(ConfigError, match="POSTGRES_PORT"):
         load_database_settings({"POSTGRES_PORT": port, "POSTGRES_PASSWORD": FAKE_PASSWORD})
+
+
+# ##################################################################################################
+# ####################################     ENV FILE     ############################################
+# ##################################################################################################
+
+
+def test_env_file_skips_comments_and_strips_quotes(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        '# comment\n\nPOSTGRES_DB=mibel\nPOSTGRES_PASSWORD="FAKE=1"\nnot a variable\n',
+        encoding="utf-8",
+    )
+    assert read_env_file(env_file) == {"POSTGRES_DB": "mibel", "POSTGRES_PASSWORD": "FAKE=1"}
+
+
+def test_a_missing_env_file_is_a_config_error(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="does not exist"):
+        read_env_file(tmp_path / ".env")
+
+
+def test_the_process_environment_wins_over_the_env_file(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("POSTGRES_HOST=localhost\nPOSTGRES_DB=mibel\n", encoding="utf-8")
+    merged = merge_environment(env_file, {"POSTGRES_HOST": "timescaledb"})
+    assert merged == {"POSTGRES_HOST": "timescaledb", "POSTGRES_DB": "mibel"}
+
+
+def test_without_env_file_only_the_process_environment_is_used() -> None:
+    assert merge_environment(None, {"POSTGRES_DB": "other"}) == {"POSTGRES_DB": "other"}

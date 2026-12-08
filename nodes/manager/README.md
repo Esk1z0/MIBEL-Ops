@@ -8,7 +8,7 @@ References: FR-07 … FR-14 in [docs/01_requirements.md](../../docs/01_requireme
 |---|---|
 | `consumer/` | Kafka → dedup → batch Great Expectations → TimescaleDB; emits `mibel.window.ready` |
 | `expectations/` | Great Expectations suites (data gates DG-G) |
-| `src/mibel_manager/storage/` | Python package `mibel-manager`: SQL migrations (`sql/NNNN_*.sql`) and their migrator; later read-only roles, compression, continuous aggregates, wide views |
+| `src/mibel_manager/` | Python package `mibel-manager`: `cli.py` (`mibel-manager migrate`), `settings.py`, `storage/` (SQL migrations in `sql/NNNN_*.sql`, migrator, read-only roles; later compression, continuous aggregates, wide views) |
 | `dataset/` | Parquet export + DVC |
 | `registry/` | MLflow aliases, quality gate, promotion, rollback |
 | `orchestration/` | Prefect flows and automations |
@@ -31,4 +31,22 @@ development only, Kafka security comes before any real ingestor connects (A-29).
 | Grafana OSS | `grafana/grafana:13.2.6` | http://localhost:3000 |
 | kafka-ui (`dev` profile only) | `kafbat/kafka-ui:v1.5.0` | http://localhost:8080 |
 
-Status: **M1** (services in Docker Compose) of the streaming phase; see [docs/STATUS.md](../../docs/STATUS.md).
+## Create or update the database
+From `nodes/manager/`, with the services up and the package installed (`pip install -e ".[dev]"`):
+
+```bash
+mibel-manager migrate --status --env-file deploy/.env   # list applied and pending migrations, change nothing
+mibel-manager migrate --env-file deploy/.env            # apply pending migrations, then ensure read-only roles
+```
+
+`migrate` applies the files of `src/mibel_manager/storage/sql/` in order (each one once, in its own
+transaction) and creates or updates the read-only login role `guest` with the password of
+`GUEST_DB_PASSWORD`. Connect as `guest` to `localhost:5432/mibel` (e.g. DBeaver) to query the data without
+being able to change it. Changing that password in `.env` and running `migrate` again rotates it.
+
+Tests: `pytest` from `nodes/manager/`. The integration tests need the TimescaleDB container; they create one
+throwaway `mibel_test_*` database per test (and throwaway roles), drop them at the end, and are skipped when
+the database is not reachable.
+
+Status: **M1** (services) and **M2** (schema, migrations, read-only roles) of the streaming phase done; see
+[docs/STATUS.md](../../docs/STATUS.md).

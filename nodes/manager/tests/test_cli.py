@@ -1,0 +1,110 @@
+"""Command line: ``mibel-manager migrate`` and ``--status`` against a throwaway database."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+
+import pytest
+
+from mibel_manager import cli
+from mibel_manager.settings import DatabaseSettings
+from mibel_manager.storage import roles
+from mibel_manager.storage.roles import LoginRole
+
+
+FAKE_PASSWORD = "FAKE-PASSWORD-123"
+
+
+def _environ(settings: DatabaseSettings) -> dict[str, str]:
+    """Return the ``POSTGRES_*`` variables that point at ``settings``."""
+    return {
+        "POSTGRES_HOST": settings.host,
+        "POSTGRES_PORT": str(settings.port),
+        "POSTGRES_DB": settings.database,
+        "POSTGRES_USER": settings.user,
+        "POSTGRES_PASSWORD": settings.password,
+    }
+
+
+@pytest.fixture
+def test_role(make_login_role: Callable[[], LoginRole], monkeypatch: pytest.MonkeyPatch) -> LoginRole:
+    """Make ``migrate`` ensure a throwaway role instead of the real ``guest``."""
+    role = make_login_role()
+
+    def ensure_test_role(settings: DatabaseSettings, environ: Mapping[str, str]) -> list[str]:
+        return roles.ensure_readonly_roles(settings, environ, [role])
+
+    monkeypatch.setattr(cli, "ensure_readonly_roles", ensure_test_role)
+    return role
+
+
+def _run(argv: Sequence[str], environ: Mapping[str, str]) -> int:
+    """Run the command line with ``environ`` as the whole process environment."""
+    return cli.main(list(argv), environ)
+
+
+# ##################################################################################################
+# #######################################     MIGRATE     ##########################################
+# ##################################################################################################
+
+
+def test_migrate_applies_then_reports_up_to_date(
+    empty_database: DatabaseSettings, test_role: LoginRole, capsys: pytest.CaptureFixture[str]
+) -> None:
+    environ = {**_environ(empty_database), test_role.password_variable: FAKE_PASSWORD}
+    assert _run(["migrate"], environ) == cli.EXIT_OK
+    first = capsys.readouterr().out
+    assert "applied 0001_streaming_schema" in first
+    assert f"read-only role ready: {test_role.name}" in first
+    assert _run(["migrate"], environ) == cli.EXIT_OK
+    assert "database is up to date" in capsys.readouterr().out
+
+
+def test_status_lists_pending_then_applied(
+    empty_database: DatabaseSettings, test_role: LoginRole, capsys: pytest.CaptureFixture[str]
+) -> None:
+    environ = {**_environ(empty_database), test_role.password_variable: FAKE_PASSWORD}
+    assert _run(["migrate", "--status"], environ) == cli.EXIT_OK
+    assert "0001_streaming_schema  pending" in capsys.readouterr().out
+    _run(["migrate"], environ)
+    capsys.readouterr()
+    assert _run(["migrate", "--status"], environ) == cli.EXIT_OK
+    assert "0001_streaming_schema  applied  " in capsys.readouterr().out
+
+
+def test_env_file_is_read(
+    empty_database: DatabaseSettings, test_role: LoginRole, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env_file = tmp_path / ".env"
+    lines = [f"{key}={value}" for key, value in _environ(empty_database).items()]
+    env_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert _run(["migrate", "--status", "--env-file", str(env_file)], {}) == cli.EXIT_OK
+    assert "pending" in capsys.readouterr().out
+
+
+# ##################################################################################################
+# #######################################     FAILURES     #########################################
+# ##################################################################################################
+
+
+def test_a_missing_role_password_fails_without_showing_secrets(
+    empty_database: DatabaseSettings, test_role: LoginRole, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run(["migrate"], _environ(empty_database)) == cli.EXIT_FAILED
+    error = capsys.readouterr().err
+    assert test_role.password_variable in error
+    assert empty_database.password not in error
+
+
+def test_a_missing_env_file_fails(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _run(["migrate", "--env-file", str(tmp_path / "nope.env")], {}) == cli.EXIT_FAILED
+    assert "does not exist" in capsys.readouterr().err
+
+
+def test_an_unreachable_database_fails_without_showing_the_password(capsys: pytest.CaptureFixture[str]) -> None:
+    environ = {"POSTGRES_PORT": "1", "POSTGRES_PASSWORD": FAKE_PASSWORD}
+    assert _run(["migrate", "--status"], environ) == cli.EXIT_FAILED
+    error = capsys.readouterr().err
+    assert "database error" in error
+    assert FAKE_PASSWORD not in error

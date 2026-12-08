@@ -8,7 +8,7 @@ Contents
 1. [How to read these diagrams](#1-how-to-read-these-diagrams)
 2. [System context (L1)](#2-system-context-l1)
 3. [Containers (L2)](#3-containers-l2)
-4. [Components (L3)](#4-components-l3): [4.1 Ingestor](#41-ingestor) · [4.2 Consumer](#42-consumer) *(plan M2–M3)*
+4. [Components (L3)](#4-components-l3): [4.1 Ingestor](#41-ingestor) · [4.2 Consumer](#42-consumer) *(M2 built, M3 planned)*
 5. [Contracts (L4)](#5-contracts-l4)
 6. [Point-in-time data model (L4)](#6-point-in-time-data-model-l4)
 7. [Deployment · Topology by role](#7-deployment--topology-by-role)
@@ -116,7 +116,7 @@ flowchart LR
 
 ## 3. Containers (L2)
 
-Split in two diagrams to keep them readable; TimescaleDB and the consumer appear in both. Built: the ingestor and its outbox, and the manager services deployed in increment M1 with Docker Compose (Kafka, TimescaleDB, Prometheus, Grafana, kafka-ui; [nodes/manager/deploy/](../nodes/manager/deploy/docker-compose.yml)). The consumer, the tables it writes and the dashboards come in M2–M4 ([STATUS](STATUS.md)).
+Split in two diagrams to keep them readable; TimescaleDB and the consumer appear in both. Built: the ingestor and its outbox, and the manager services deployed in increment M1 with Docker Compose (Kafka, TimescaleDB, Prometheus, Grafana, kafka-ui; [nodes/manager/deploy/](../nodes/manager/deploy/docker-compose.yml)). The database schema and its migrations were built in M2 (§4.2, §6); the consumer container that runs them on start and the dashboards come in M3–M4 ([STATUS](STATUS.md)).
 
 ### 3.1 Ingestion and observability
 
@@ -282,7 +282,7 @@ flowchart TB
 
 ### 4.2 Consumer
 
-**Plan of increments M2 (storage, under review) and M3 (consumer loop).** Zoom into the **Consumer** container of [§3.1](#31-ingestion-and-observability), package `mibel-manager` in `nodes/manager/src/mibel_manager/` (A-29). M2 builds what creates the database: settings, migrations and read-only roles, runnable by hand with `mibel-manager migrate`. In M3 the container runs `migrate` on start, then consumes (decision A-31).
+**M2 built (storage); M3 planned (consumer loop).** Zoom into the **Consumer** container of [§3.1](#31-ingestion-and-observability), package `mibel-manager` in `nodes/manager/src/mibel_manager/` (A-29). M2 built what creates the database: settings, migrations and read-only roles, runnable by hand with `mibel-manager migrate`. In M3 the container runs `migrate` on start, then consumes (decision A-31).
 
 ```mermaid
 flowchart TB
@@ -300,11 +300,11 @@ flowchart TB
     KAF[["Kafka<br/><i>[Container]</i>"]]:::container
 
     subgraph CNS["Consumer · [Container: Python, mibel-manager]"]
-        CLI["cli<br/><i>[Component: argparse]</i><br/>mibel-manager migrate [--status] · consume (M3)"]:::new
-        SET["settings<br/><i>[Component]</i><br/>DatabaseSettings from the environment,<br/>passwords never logged"]:::new
-        MGR["storage.migrations<br/><i>[Component: psycopg 3]</i><br/>Migrator: discovers, checks and applies<br/>migrations in order, one transaction each"]:::new
-        SQL[("storage/sql<br/><i>[Component: SQL files]</i><br/>0001_streaming_schema.sql …")]:::new
-        ROL["storage.roles<br/><i>[Component: psycopg 3]</i><br/>Ensures read-only login roles (guest;<br/>grafana in M4) with passwords from the env"]:::new
+        CLI["cli<br/><i>[Component: argparse]</i><br/>mibel-manager migrate [--status] [--env-file] · consume (M3)"]:::component
+        SET["settings<br/><i>[Component]</i><br/>DatabaseSettings and .env reader,<br/>passwords never logged"]:::component
+        MGR["storage.migrations<br/><i>[Component: psycopg 3]</i><br/>Migrator: discovers, checks and applies<br/>migrations in order, one transaction each"]:::component
+        SQL[("storage/sql<br/><i>[Component: SQL files]</i><br/>0001_streaming_schema.sql …")]:::component
+        ROL["storage.roles<br/><i>[Component: psycopg 3]</i><br/>Ensures read-only login roles (guest;<br/>grafana in M4) with passwords from the env"]:::component
         LOOP["consumer loop<br/><i>[Component: confluent-kafka]</i><br/>Parse contract, dedup, store, commit offsets"]:::planned
     end
 
@@ -320,15 +320,15 @@ flowchart TB
     LOOP -.->|"inserts ON CONFLICT DO NOTHING · SQL"| DB
 ```
 
-| Component | Code (planned) | Responsibility |
+| Component | Code | Responsibility |
 |---|---|---|
-| cli | `mibel_manager/cli.py` | Entry point; `migrate --status` lists applied and pending migrations without changing anything |
-| settings | `mibel_manager/settings.py` | `DatabaseSettings` from `POSTGRES_HOST/PORT/DB/USER/PASSWORD` (same names as the Compose `.env`) and role passwords |
-| storage.migrations | `mibel_manager/storage/migrations.py` | `Migration`, `discover_migrations`, `Migrator` (`status`, `apply_pending`), `MigrationError` |
-| storage/sql | `mibel_manager/storage/sql/NNNN_<name>.sql` | Forward-only migrations; an applied file must never change (checksum). They create the group role `mibel_readonly` (no login, `SELECT` only) |
-| storage.roles | `mibel_manager/storage/roles.py` | Creates or updates login roles that are members of `mibel_readonly`; passwords come only from the environment, never from SQL files |
+| cli | `mibel_manager/cli.py` | Entry point `mibel-manager`; `migrate --status` lists applied and pending migrations without changing anything; `--env-file` reads a Compose `.env` (the process environment wins); exit 1 on any failed step |
+| settings | `mibel_manager/settings.py` | `DatabaseSettings` from `POSTGRES_HOST/PORT/DB/USER/PASSWORD` (same names as the Compose `.env`), `read_env_file`, `read_secret` (refuses empty values and placeholders) |
+| storage.migrations | `mibel_manager/storage/migrations.py` | `Migration`, `discover_migrations` (a missing directory is an error), `Migrator` (`status`, `apply_pending`), `MigrationError` |
+| storage/sql | `mibel_manager/storage/sql/NNNN_<name>.sql` | Forward-only migrations, shipped as package data; an applied file must never change (checksum). `0001` creates the schema of §6 and the group role `mibel_readonly` (no login, `SELECT` only) |
+| storage.roles | `mibel_manager/storage/roles.py` | `ensure_readonly_roles`: creates or updates login roles (`guest` from `GUEST_DB_PASSWORD`) that are members of `mibel_readonly`, without other powers; passwords come only from the environment, never from SQL files |
 
-**Run-time flow** (one run of `mibel-manager migrate`, by hand in M2 and on container start from M3):
+**Run-time flow** (one run of `mibel-manager migrate`, by hand since M2 and on container start from M3):
 
 ```mermaid
 sequenceDiagram
@@ -348,7 +348,7 @@ sequenceDiagram
     end
     M->>D: pg_advisory_unlock
     C->>R: ensure_readonly_roles()
-    R->>D: CREATE or ALTER ROLE guest LOGIN PASSWORD … IN ROLE mibel_readonly
+    R->>D: BEGIN · CREATE ROLE guest if missing · ALTER ROLE guest LOGIN PASSWORD … · GRANT mibel_readonly · COMMIT
     C-->>U: exit 0 (or 1 with the failing step)
 ```
 
@@ -481,14 +481,6 @@ erDiagram
         text checksum
         timestamptz applied_at
     }
-    FORECASTS {
-        text source PK
-        text variable PK
-        text node PK
-        timestamptz issued_at PK
-        timestamptz valid_at PK
-        float value
-    }
     PREDICTIONS {
         timestamptz as_of PK
         timestamptz target_quarter PK
@@ -529,21 +521,13 @@ erDiagram
     }
 
     SOURCES ||--o{ OBSERVATIONS : "defines"
-    SOURCES ||--o{ FORECASTS : "defines"
     INGEST_BATCHES ||--o{ OBSERVATIONS : "lineage of"
     NODES ||--o{ PREDICTIONS : "generates"
     PREDICTIONS }o--|| MODEL_EVAL_DAILY : "summarised in"
     OBSERVATIONS ||--o{ MODEL_EVAL_DAILY : "ground truth (continuous price)"
-
-    classDef new fill:#d4edda,stroke:#28a745,stroke-width:3px,color:#000
-    classDef changed fill:#fff3cd,stroke:#e0a800,stroke-width:3px,color:#000
-    classDef removed fill:#f8d7da,stroke:#dc3545,stroke-width:3px,stroke-dasharray:6 4,color:#000
-    class INGEST_BATCHES,DLQ_EVENTS,SCHEMA_MIGRATIONS new
-    class OBSERVATIONS changed
-    class FORECASTS removed
 ```
 
-**Plan of increment M2 (under review):** *new* `INGEST_BATCHES` (lineage of each `mibel.observations/1` batch), `DLQ_EVENTS` (`mibel.dlq/1` messages) and `SCHEMA_MIGRATIONS`; *changed* `OBSERVATIONS`: keyed by the wire-contract `id` (deduplication with `ON CONFLICT DO NOTHING`), hypertable on `event_time`, with `unit`, `batch_id` and `ingested_at`; *removed* `FORECASTS`: forecasts are stored as observations whose `available_at` is the issue time (decision pending). The other tables are not part of M2.
+**Built in M2** (migration [`0001_streaming_schema.sql`](../nodes/manager/src/mibel_manager/storage/sql/0001_streaming_schema.sql), A-31): `OBSERVATIONS` (hypertable on `event_time`, 7-day chunks, key = wire-contract `id` + `event_time` so a resent batch is ignored with `ON CONFLICT DO NOTHING`; forecasts are observations whose `available_at` is the issue time), `INGEST_BATCHES` (lineage of each `mibel.observations/1` batch), `DLQ_EVENTS` (`mibel.dlq/1` messages) and `SCHEMA_MIGRATIONS`. Read access through the group role `mibel_readonly`. The other tables (`SOURCES`, `PREDICTIONS`, `SKIPPED_WINDOWS`, `MODEL_EVAL_DAILY`, `NODES`) are still designs for later increments.
 
 > The **long format** (`source, variable, node`) means a new ingestor with new sources needs no migrations; registering the source in `SOURCES` is enough. Wide views are created for Superset.
 

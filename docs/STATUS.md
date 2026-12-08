@@ -16,20 +16,20 @@
   all services up, TimescaleDB 2.31.0 with the `timescale` license, ~1.3 GB RAM with kafka-ui. The ingestor's Kafka
   sink was tested against it (2026-11-30, `once` in test mode): 20 of 21 jobs OK, 2,976 rows in 20 messages on
   `mibel.raw.<source>`, messages match `mibel.observations/1`, no token in the logs.
-- **M2 in progress** (decisions A-31): `mibel-manager` package, settings, SQL migrations, schema (`observations`,
-  `ingest_batches`, `dlq_events`) and read-only roles (`guest`). Plan in [03_diagrams.md §4.2](03_diagrams.md#42-consumer)
-  and [§6](03_diagrams.md#6-point-in-time-data-model-l4).
-  - Built: `settings` (`DatabaseSettings` from the Compose `.env` variables), `storage.migrations` (`discover_migrations`,
-    `Migrator` with advisory lock, checksums, one transaction per migration; a missing SQL directory is an error) and
-    migration `0001_streaming_schema.sql` (hypertable `observations` with 7-day chunks, `ingest_batches`, `dlq_events`,
-    group role `mibel_readonly`). The SQL files ship with the package (`package-data`, checked in a built wheel).
-  - Next: `storage.roles` (login role `guest` from `GUEST_DB_PASSWORD`), then `cli.py` (`mibel-manager migrate
-    [--status] [--env-file]`, with an `.env` reader in `settings`), then README, as-built diagrams and closing M2.
-  - Tests: 40 passing (ruff, `mypy --strict` clean); integration tests run against the Compose TimescaleDB in one
-    throwaway `mibel_test_*` database per test. Migration `0001` not applied to the real `mibel` database yet.
+- **M2 done** (decisions A-31): `mibel-manager` package in [nodes/manager/src/](../nodes/manager/src/mibel_manager/),
+  as built in [03_diagrams.md §4.2](03_diagrams.md#42-consumer) and [§6](03_diagrams.md#6-point-in-time-data-model-l4):
+  `settings` (Compose `.env` variables and reader), `storage.migrations` (advisory lock, checksums, one transaction per
+  migration), migration `0001_streaming_schema.sql` (hypertable `observations` with 7-day chunks, `ingest_batches`,
+  `dlq_events`, group role `mibel_readonly`), `storage.roles` (login role `guest` from `GUEST_DB_PASSWORD`) and
+  `cli` (`mibel-manager migrate [--status] [--env-file]`).
+  - Applied to the real `mibel` database on the desktop (2026-12-08): `0001` applied, `guest` reads every table and
+    cannot write.
+  - Tests: 54 passing (ruff, `mypy --strict` clean); integration tests use one throwaway database (and throwaway
+    roles) per test in the Compose TimescaleDB.
+- **Next: M3, the consumer**, starting with its plan (C4 dynamic diagram, classes), class by class.
 - **C4 architecture in review** (A-30, [AGENTS.md](../AGENTS.md) §10): [03_diagrams.md](03_diagrams.md) renumbered by zoom
   level, new L1 context, L2 containers and the **L3 of the ingestor as pilot**; skill `c4-plan`. From now on every plan
-  starts with its C4 diagrams. The consumer L3 is drawn as the plan of M2–M3 (§4.2).
+  starts with its C4 diagrams. The consumer L3 (§4.2) shows M2 as built and the M3 loop as planned.
 
 ## Machines
 | Role | Machine | Use now |
@@ -73,8 +73,7 @@ In this order; each item starts with a plan to be confirmed ([AGENTS.md](../AGEN
 - Kafka sink (`confluent-kafka`) from the Pi (aarch64, Python 3.14); tested only on the desktop against the local broker.
 - systemd unit of the ingestor on the Pi.
 - ENTSO-E A03 filling with document types other than A11 flows.
-- Manager migrations on the real `mibel` database (only on throwaway test databases). The tests left the server-wide
-  group role `mibel_readonly` (no login, no privileges on `mibel`) in the Compose TimescaleDB.
+- The manager on the laptop (M1–M2 only tested on the desktop).
 
 ## Test evidence
 - Benchmarks and how to run them: [nodes/ingestor/benchmarks/README.md](../nodes/ingestor/benchmarks/README.md)

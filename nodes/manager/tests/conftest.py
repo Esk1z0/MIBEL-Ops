@@ -7,7 +7,6 @@ or without a reachable database the integration tests are skipped, never run aga
 
 from __future__ import annotations
 
-import os
 import secrets
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -17,7 +16,8 @@ import psycopg
 import pytest
 from psycopg import sql
 
-from mibel_manager.settings import ConfigError, DatabaseSettings, load_database_settings
+from mibel_manager.settings import ConfigError, DatabaseSettings, load_database_settings, merge_environment
+from mibel_manager.storage.roles import LoginRole
 
 
 # ##################################################################################################
@@ -27,6 +27,7 @@ from mibel_manager.settings import ConfigError, DatabaseSettings, load_database_
 
 ENV_FILE = Path(__file__).resolve().parents[1] / "deploy" / ".env"
 TEST_DATABASE_PREFIX = "mibel_test_"
+TEST_ROLE_PREFIX = "mibel_test_role_"
 CONNECT_TIMEOUT_SECONDS = 3
 
 
@@ -71,6 +72,27 @@ def empty_database(make_database: Callable[[], DatabaseSettings]) -> DatabaseSet
     return make_database()
 
 
+@pytest.fixture
+def make_login_role(admin_settings: DatabaseSettings) -> Iterator[Callable[[], LoginRole]]:
+    """Return a factory of throwaway read-only login roles; every one is dropped when the test ends.
+
+    Roles belong to the whole server, so the tests never touch ``guest`` or ``grafana``: they would change
+    the password of the real roles.
+    """
+    created: list[str] = []
+
+    def create() -> LoginRole:
+        name = TEST_ROLE_PREFIX + secrets.token_hex(4)
+        created.append(name)
+        return LoginRole(name, name.upper() + "_PASSWORD")
+
+    try:
+        yield create
+    finally:
+        for name in created:
+            _run_as_admin(admin_settings, sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(name)))
+
+
 # ##################################################################################################
 # ####################################     PRIVATE HELPERS     #####################################
 # ##################################################################################################
@@ -78,9 +100,9 @@ def empty_database(make_database: Callable[[], DatabaseSettings]) -> DatabaseSet
 
 def _admin_settings() -> DatabaseSettings:
     """Return the owner-role settings, or skip the test when there are none or the database is down."""
-    environ = {**_read_env_file(ENV_FILE), **os.environ}
+    env_file = ENV_FILE if ENV_FILE.is_file() else None
     try:
-        settings = load_database_settings(environ)
+        settings = load_database_settings(merge_environment(env_file))
     except ConfigError as exc:
         pytest.skip(f"no database credentials for the integration tests: {exc}")
     try:
@@ -91,20 +113,6 @@ def _admin_settings() -> DatabaseSettings:
 
 
 def _run_as_admin(admin: DatabaseSettings, statement: sql.Composed) -> None:
-    """Run one statement that cannot run inside a transaction (``CREATE/DROP DATABASE``)."""
+    """Run one statement as the owner role, outside a transaction (``CREATE/DROP DATABASE``, ``DROP ROLE``)."""
     with psycopg.connect(**admin.connection_kwargs(), autocommit=True) as connection:
         connection.execute(statement)
-
-
-def _read_env_file(path: Path) -> dict[str, str]:
-    """Read ``KEY=VALUE`` lines of a Compose ``.env``; missing file → empty."""
-    if not path.is_file():
-        return {}
-    variables: dict[str, str] = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#") or "=" not in stripped:
-            continue
-        key, _, value = stripped.partition("=")
-        variables[key.strip()] = value.strip().strip("\"'")
-    return variables
