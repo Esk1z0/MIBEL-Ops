@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=77"]   # SPDX license string
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mibel-common"
+version = "0.1.0"
+description = "MIBEL-Ops shared package: wire contracts between nodes"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+# standard library only: it runs on the Raspberry Pi ingestor too (NFR-02, A-32)
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.5", "mypy>=1.10"]
+
+[tool.setuptools.packages.find]
+include = ["mibel_common*"]
+
+[tool.setuptools.package-data]
+mibel_common = ["py.typed"]   # type hints visible to mypy in the nodes that import it
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+src = [".", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003"]   # en dashes and arrows in docstrings are intended
+
+[tool.ruff.lint.isort]
+lines-after-imports = 2      # margin before the first section banner (AGENTS.md §8.6)
+
+[tool.mypy]
+python_version = "3.10"
+strict = true
+files = ["mibel_common", "tests"]

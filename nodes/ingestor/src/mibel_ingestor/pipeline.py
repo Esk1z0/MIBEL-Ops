@@ -25,6 +25,8 @@ from datetime import time as wall_time
 from enum import Enum
 from typing import Any
 
+from mibel_common.contracts.wire import DlqSample, ObservationRow, encode_batch, encode_dlq, make_row
+
 from . import __version__, metrics
 from .connectors import Connector, Dataset
 from .gates import Context, GateResult, Gates
@@ -40,8 +42,6 @@ from .model import (
     Rejection,
     Request,
     Window,
-    build_batch,
-    build_dlq,
     to_iso,
     utc_now,
 )
@@ -399,13 +399,14 @@ class Pipeline:
         key = f"{source}.{dataset.name}"
         messages = []
         for chunk_index, first_row in enumerate(range(0, len(accepted), CHUNK_ROWS)):
-            payload = build_batch(
+            chunk = accepted[first_row:first_row + CHUNK_ROWS]
+            payload = encode_batch(
                 source=source,
                 dataset=dataset.name,
                 nature=dataset.nature,
                 mode=window.mode,
                 ingestor=self.settings.node_id,
-                observations=accepted[first_row:first_row + CHUNK_ROWS],
+                rows=[_to_wire_row(source, observation) for observation in chunk],
                 lineage={**lineage, "chunk": chunk_index},
                 created_at=fetched_at,
             )
@@ -447,13 +448,13 @@ class Pipeline:
         count: int,
     ) -> None:
         """Store a DLQ message explaining why observations (or a whole payload) were rejected."""
-        payload = build_dlq(
+        payload = encode_dlq(
             source=source,
             dataset=dataset_name,
             ingestor=self.settings.node_id,
             rule=rule,
             reason=reason,
-            samples=samples,
+            samples=[_to_dlq_sample(observation) for observation in samples],
             count=count,
             created_at=self.clock(),
         )
@@ -499,3 +500,29 @@ def _log_report(report: JobReport, elapsed: float) -> None:
         "rejected": report.rejected,
         "seconds": round(elapsed, 3),
     })
+
+
+def _to_wire_row(source: str, observation: Observation) -> ObservationRow:
+    """Convert an accepted observation into a wire row; ``available_at`` must already be assigned."""
+    if observation.available_at is None:
+        raise ValueError("an observation needs available_at before it is sent")
+    return make_row(
+        source,
+        observation.variable,
+        observation.node,
+        observation.event_time,
+        observation.available_at,
+        observation.value,
+        observation.unit,
+    )
+
+
+def _to_dlq_sample(observation: Observation) -> DlqSample:
+    """Convert a rejected observation into the short form carried by DLQ messages."""
+    return DlqSample(
+        variable=observation.variable,
+        node=observation.node,
+        event_time=observation.event_time,
+        value=observation.value,
+        unit=observation.unit,
+    )

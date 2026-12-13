@@ -1,26 +1,23 @@
-"""Core data model of the ingestor: observations, windows, requests and the wire contract.
+"""Core data model of the ingestor: observations, windows and requests.
 
 Plain dataclasses with ``__slots__`` (no pandas, no pydantic) keep memory and start-up time low on
 a Raspberry Pi (NFR-02, ADR-05).
 
-Wire contract ``mibel.observations/1`` (docs/03_diagrams.md §5, ADR-05 §5.3): one message per
-(source, dataset, fetch) batch, carrying its lineage and compact rows::
-
-    {"contract", "batch_id", "ingestor", "source", "dataset", "nature", "mode", "created_at",
-     "lineage": {...}, "fields": [...ROW_FIELDS], "rows": [[id, variable, node, ...], ...]}
-
-Rejected observations travel as ``mibel.dlq/1`` messages (rule, reason, count, up to 3 samples).
+The wire contract (``mibel.observations/1``, ``mibel.dlq/1``) lives in ``mibel_common.contracts.wire``,
+shared with the manager that decodes it (A-32). ``Nature`` and ``CaptureMode`` are defined there and
+re-exported here, so the rest of the ingestor keeps importing them from ``model``.
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
-from enum import Enum
 from typing import Any
 from zoneinfo import ZoneInfo
+
+# re-exported (explicit "as") so the rest of the ingestor keeps importing them from model (A-32)
+from mibel_common.contracts.wire import CaptureMode as CaptureMode
+from mibel_common.contracts.wire import Nature as Nature
 
 
 # ##################################################################################################
@@ -29,31 +26,11 @@ from zoneinfo import ZoneInfo
 
 
 UTC = timezone.utc
-CONTRACT = "mibel.observations/1"
-DLQ_CONTRACT = "mibel.dlq/1"
-ROW_FIELDS = ("id", "variable", "node", "event_time", "available_at", "value", "unit")
-DLQ_MAX_SAMPLES = 3
-ID_LENGTH = 16
 
 
 # ##################################################################################################
 # #########################################     TYPES     ##########################################
 # ##################################################################################################
-
-
-class CaptureMode(str, Enum):
-    """How a batch was captured. The pipeline is identical; only the window and this tag change."""
-
-    LIVE = "live"
-    BACKFILL = "backfill"
-
-
-class Nature(str, Enum):
-    """What a dataset represents. Some edge gates apply only to measured observations."""
-
-    OBSERVATION = "observation"
-    FORECAST = "forecast"
-    MARKET = "market"
 
 
 class ContractError(ValueError):
@@ -189,116 +166,3 @@ def parse_iso(text: str) -> datetime:
     if moment.tzinfo is None:
         raise ContractError(f"timestamp without timezone: {text!r}")
     return moment.astimezone(UTC)
-
-
-def message_id(source: str, observation: Observation) -> str:
-    """Return the deterministic idempotency key of an observation (FR-05).
-
-    ``available_at`` is part of the key so that forecast vintages and revisions of the same period
-    are distinct messages (DG-G01 key).
-    """
-    if observation.available_at is None:
-        raise ValueError("message_id needs available_at to be set")
-    key = "|".join((
-        source,
-        observation.variable,
-        observation.node,
-        to_iso(observation.event_time),
-        to_iso(observation.available_at),
-    ))
-    return _short_hash(key)
-
-
-def to_json_bytes(payload: dict[str, Any]) -> bytes:
-    """Serialize a payload as compact UTF-8 JSON; NaN and infinity are refused."""
-    return json.dumps(payload, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
-
-
-def build_batch(
-    *,
-    source: str,
-    dataset: str,
-    nature: Nature,
-    mode: CaptureMode,
-    ingestor: str,
-    observations: list[Observation],
-    lineage: dict[str, Any],
-    created_at: datetime,
-) -> bytes:
-    """Serialize a batch of observations as a ``mibel.observations/1`` message."""
-    rows = [_to_row(source, observation) for observation in observations]
-    first_id = rows[0][0] if rows else ""
-    batch_key = f"{source}|{dataset}|{ingestor}|{to_iso(created_at)}|{first_id}"
-    return to_json_bytes({
-        "contract": CONTRACT,
-        "batch_id": _short_hash(batch_key),
-        "ingestor": ingestor,
-        "source": source,
-        "dataset": dataset,
-        "nature": nature.value,
-        "mode": mode.value,
-        "created_at": to_iso(created_at),
-        "lineage": lineage,
-        "fields": list(ROW_FIELDS),
-        "rows": rows,
-    })
-
-
-def build_dlq(
-    *,
-    source: str,
-    dataset: str,
-    ingestor: str,
-    rule: str,
-    reason: str,
-    samples: list[Observation],
-    count: int,
-    created_at: datetime,
-) -> bytes:
-    """Serialize a ``mibel.dlq/1`` message: why ``count`` observations were rejected, with samples."""
-    return to_json_bytes({
-        "contract": DLQ_CONTRACT,
-        "ingestor": ingestor,
-        "source": source,
-        "dataset": dataset,
-        "rule": rule,
-        "reason": reason,
-        "count": count,
-        "samples": [_to_sample(observation) for observation in samples[:DLQ_MAX_SAMPLES]],
-        "created_at": to_iso(created_at),
-    })
-
-
-# ##################################################################################################
-# ####################################     PRIVATE HELPERS     #####################################
-# ##################################################################################################
-
-
-def _short_hash(text: str) -> str:
-    """Return the first ``ID_LENGTH`` hex characters of the SHA-1 of ``text``."""
-    return hashlib.sha1(text.encode()).hexdigest()[:ID_LENGTH]
-
-
-def _to_row(source: str, observation: Observation) -> list[Any]:
-    """Return an observation as a compact row in ``ROW_FIELDS`` order."""
-    available_at = to_iso(observation.available_at) if observation.available_at else None
-    return [
-        message_id(source, observation),
-        observation.variable,
-        observation.node,
-        to_iso(observation.event_time),
-        available_at,
-        observation.value,
-        observation.unit,
-    ]
-
-
-def _to_sample(observation: Observation) -> list[Any]:
-    """Return the short form of a rejected observation used in DLQ samples."""
-    return [
-        observation.variable,
-        observation.node,
-        to_iso(observation.event_time),
-        observation.value,
-        observation.unit,
-    ]

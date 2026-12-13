@@ -33,6 +33,7 @@ Environment: `MIBEL_NODE_ID` (required in `pro`), `MIBEL_KAFKA_BOOTSTRAP` (Kafka
 ## Quick start (development machine)
 ```bash
 python -m venv .venv && source .venv/bin/activate        # from the repository root
+pip install -e packages/mibel_common --config-settings editable_mode=compat   # wire contract (A-32), always local
 pip install -e "nodes/ingestor[excel,dev]"
 cd nodes/ingestor
 mibel-ingestor sources --env-file ../../.env              # which sources are on, and why
@@ -52,8 +53,8 @@ pytest && ruff check . && mypy                            # mypy (strict) covers
 Shared helpers of the base class: `read_secret()`, `require_options()`, `parse_number()` and `make_observation()`. Code style (docstrings, names, enums, module layout): [AGENTS.md](../../AGENTS.md) §8.
 
 ## Installing on a Raspberry Pi
-Manual test without installing anything system-wide: clone the repository, create `.venv` in `nodes/ingestor/`, install `requirements.lock.txt` plus `pip install --no-deps -e ".[excel]"`, and **activate the venv in every new shell** (`source .venv/bin/activate`); otherwise `mibel-ingestor` and `python` are not found (Ubuntu only ships `python3`).
+Manual test without installing anything system-wide: clone the repository, create `.venv` in `nodes/ingestor/`, install `requirements.lock.txt`, then `pip install --no-deps ../../packages/mibel_common` (the shared wire contract, A-32; repeat it after a `git pull` that changes it) and `pip install --no-deps -e ".[excel]"`, and **activate the venv in every new shell** (`source .venv/bin/activate`); otherwise `mibel-ingestor` and `python` are not found (Ubuntu only ships `python3`).
 
-`sudo deploy/install.sh [--with-kafka]`: it creates the `mibel` user, a venv in `/opt/mibel-ingestor` from `requirements.lock.txt` and the `systemd` unit. It changes the operating system, so it needs the maintainer's approval ([AGENTS.md](../../AGENTS.md) §4). Then fill `/etc/mibel-ingestor/env` and `systemctl enable --now mibel-ingestor`.
+`sudo deploy/install.sh [--with-kafka]`: it creates the `mibel` user, a venv in `/opt/mibel-ingestor` from `requirements.lock.txt` plus the shared `packages/mibel_common` (copied to `/opt/mibel-common`), and the `systemd` unit. It changes the operating system, so it needs the maintainer's approval ([AGENTS.md](../../AGENTS.md) §4). Then fill `/etc/mibel-ingestor/env` and `systemctl enable --now mibel-ingestor`.
 
 Status: **v0.1** · tested on the development desktop PC (x86_64, Python 3.12) on 2026-11-11 and on a Raspberry Pi 3B+ (aarch64, Ubuntu Server, Python 3.14) on 2026-11-19 · Kafka and systemd install pending.

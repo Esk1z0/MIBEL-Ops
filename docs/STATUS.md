@@ -4,7 +4,7 @@
 > update it in the same change whenever the state changes ([AGENTS.md](../AGENTS.md) §7). Work follows
 > the incremental flow of [AGENTS.md](../AGENTS.md) §9: plan first, then one class at a time.
 
-**Last updated:** 2026-12-08 · **Active branch:** `feat/manager-streaming`
+**Last updated:** 2026-12-13 · **Active branch:** `feat/manager-streaming`
 
 ## Now
 - Ingestor merged into `main` (PR #1). The ingestor under systemd on the Pi waits until the manager can receive data.
@@ -26,7 +26,14 @@
     cannot write.
   - Tests: 54 passing (ruff, `mypy --strict` clean); integration tests use one throwaway database (and throwaway
     roles) per test in the Compose TimescaleDB.
-- **Next: M3, the consumer**, starting with its plan (C4 dynamic diagram, classes), class by class.
+- **M3 in progress** (decisions A-32, plan in [03_diagrams.md §4.2](03_diagrams.md#42-consumer)): the consumer stores
+  Kafka messages in TimescaleDB, with offsets committed after the DB commit, a `rejected_messages` table and `/metrics`.
+  - Done: the wire contract moved to the shared package [mibel_common.contracts.wire](../packages/mibel_common/README.md)
+    (encode + strict decode, standard library only) and the ingestor uses it; messages are byte-identical to before
+    (golden files). Tests: ingestor 116, mibel_common 29, manager 54.
+  - Next: `KafkaSettings`, migration `0002_rejected_messages`, `StreamWriter`, metrics, `ConsumerRunner`,
+    `mibel-manager consume`, Dockerfile + Compose service, end-to-end test.
+  - **The Pi needs `pip install --no-deps packages/mibel_common` in its venv after the next `git pull`.**
 - **C4 architecture in review** (A-30, [AGENTS.md](../AGENTS.md) §10): [03_diagrams.md](03_diagrams.md) renumbered by zoom
   level, new L1 context, L2 containers and the **L3 of the ingestor as pilot**; skill `c4-plan`. From now on every plan
   starts with its C4 diagrams. The consumer L3 (§4.2) shows M2 as built and the M3 loop as planned.

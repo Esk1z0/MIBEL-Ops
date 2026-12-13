@@ -116,7 +116,7 @@ flowchart LR
 
 ## 3. Containers (L2)
 
-Split in two diagrams to keep them readable; TimescaleDB and the consumer appear in both. Built: the ingestor and its outbox, and the manager services deployed in increment M1 with Docker Compose (Kafka, TimescaleDB, Prometheus, Grafana, kafka-ui; [nodes/manager/deploy/](../nodes/manager/deploy/docker-compose.yml)). The database schema and its migrations were built in M2 (§4.2, §6); the consumer container that runs them on start and the dashboards come in M3–M4 ([STATUS](STATUS.md)).
+**Two kinds of data travel here:** *market data* (prices, demand, weather; every value counts, kept for years) goes ingestor → Kafka → consumer → TimescaleDB; *health metrics* (jobs run, errors, latency; a lost sample does not matter, kept 15 days) are read by Prometheus from each node's `/metrics`. Grafana shows both. Split in two diagrams to keep them readable; TimescaleDB and the consumer appear in both. Built: the ingestor and its outbox, and the manager services deployed in increment M1 with Docker Compose (Kafka, TimescaleDB, Prometheus, Grafana, kafka-ui; [nodes/manager/deploy/](../nodes/manager/deploy/docker-compose.yml)). The database schema and its migrations were built in M2 (§4.2, §6); the consumer container that runs them on start and the dashboards come in M3–M4 ([STATUS](STATUS.md)).
 
 ### 3.1 Ingestion and observability
 
@@ -141,9 +141,9 @@ flowchart LR
 
     subgraph NM["Manager node"]
         KAF[["Kafka<br/><i>[Container: apache/kafka 4.4, KRaft]</i><br/>Topics mibel.raw.&lt;source&gt; and mibel.dlq"]]:::container
-        CNS["Consumer<br/><i>[Container: Python, mibel-manager]</i><br/>Applies DB migrations on start; deduplicates,<br/>validates and stores batches<br/>zoom: §4.2"]:::planned
+        CNS["Consumer<br/><i>[Container: Python 3.12, mibel-manager, Docker]</i><br/>Applies DB migrations on start; decodes,<br/>deduplicates and stores batches and DLQ events<br/>zoom: §4.2"]:::new
         DB[("TimescaleDB<br/><i>[Container: TimescaleDB 2.31, PostgreSQL 18]</i><br/>Point-in-time observations, lineage, DLQ events")]:::container
-        PROM["Prometheus<br/><i>[Container: Prometheus 3.16]</i><br/>Collects node metrics"]:::container
+        PROM["Prometheus<br/><i>[Container: Prometheus 3.16]</i><br/>Health metrics of the nodes, 15 days;<br/>never market data"]:::container
         GRAF["Grafana<br/><i>[Container: Grafana OSS 13.2]</i><br/>Ingestion and lineage dashboards"]:::container
         SUP["Superset<br/><i>[Container]</i><br/>Data exploration dashboards"]:::planned
         KUI["kafka-ui<br/><i>[Container: kafbat/kafka-ui 1.5]</i><br/>Topic inspection, development only"]:::container
@@ -151,13 +151,14 @@ flowchart LR
 
     ING -->|"downloads · HTTPS: JSON, CSV, XML, XLSX"| SRC
     ING -->|"queues batches, remembers sent values · SQLite"| OUT
-    ING -->|"publishes mibel.observations/1 and mibel.dlq/1 · Kafka, JSON"| KAF
-    PROM -->|"scrapes /metrics · HTTP over the VPN"| ING
-    CNS -->|"consumes batches · Kafka"| KAF
-    CNS -->|"migrates schema · writes observations, ingest_batches, dlq_events · SQL"| DB
+    ING -->|"sends market data<br/>(mibel.observations/1, mibel.dlq/1) · Kafka, JSON"| KAF
+    PROM -->|"reads health metrics<br/>(jobs, errors, latency) · HTTP /metrics over the VPN"| ING
+    PROM -.->|"reads health metrics<br/>(messages, rejections, lag) · HTTP /metrics, M4"| CNS
+    CNS -->|"reads market data<br/>(mibel.raw.*, mibel.dlq) · Kafka, JSON"| KAF
+    CNS -->|"stores market data and lineage,<br/>migrates the schema · SQL"| DB
     TEAM -.->|"queries read-only as guest · SQL"| DB
-    GRAF -->|"queries metrics · PromQL"| PROM
-    GRAF -->|"queries data and lineage · SQL"| DB
+    GRAF -->|"shows health metrics · PromQL"| PROM
+    GRAF -->|"shows market data and lineage · SQL"| DB
     SUP -->|"queries wide views · SQL"| DB
     KUI -->|"inspects topics · Kafka"| KAF
     TEAM -->|"views dashboards · HTTPS"| GRAF & SUP
@@ -243,6 +244,7 @@ flowchart TB
         GAT["gates<br/><i>[Component]</i><br/>Edge data gates DG-E compiled from YAML"]:::component
         STO["store<br/><i>[Component: sqlite3]</i><br/>Outbox, change detection, quarantine,<br/>capacities, backfill progress"]:::component
         SNK["sinks<br/><i>[Component]</i><br/>kafka · jsonl · stdout · null"]:::component
+        WIRE["mibel_common.contracts<br/><i>[Component: shared package, stdlib only]</i><br/>Encodes and decodes mibel.observations/1<br/>and mibel.dlq/1 (M3: moved from model)"]:::new
         MET["metrics<br/><i>[Component: prometheus_client]</i><br/>Counters, gauges, histograms"]:::component
     end
 
@@ -262,6 +264,7 @@ flowchart TB
     PIP -->|"filters changed values, enqueues batches,<br/>quarantines rejections"| STO
     STO -->|"reads and writes · SQL"| OUT
     SNK -->|"produces · Kafka, JSON"| KAF
+    PIP -->|"encodes batches and DLQ messages"| WIRE
     PROM -->|"scrapes · HTTP"| MET
 ```
 
@@ -278,11 +281,12 @@ flowchart TB
 | store | [store.py](../nodes/ingestor/src/mibel_ingestor/store.py) | NFR-03, ADR-05 |
 | sinks | [sinks.py](../nodes/ingestor/src/mibel_ingestor/sinks.py) | [§5 Contracts](#5-contracts-l4) |
 | metrics | [metrics.py](../nodes/ingestor/src/mibel_ingestor/metrics.py) | ADR-05 |
-| model *(shared types)* | [model.py](../nodes/ingestor/src/mibel_ingestor/model.py) | wire contract `mibel.observations/1`, ADR-05 §5.3 |
+| model *(shared types; M3: changed)* | [model.py](../nodes/ingestor/src/mibel_ingestor/model.py) | M3 moves the wire contract `mibel.observations/1` / `mibel.dlq/1` (`build_batch`, `build_dlq`, `message_id`, `ROW_FIELDS`) to `mibel_common.contracts`; `Observation`, `Window`… stay here |
+| mibel_common.contracts *(M3, new)* | `packages/mibel_common/mibel_common/contracts/wire.py` | ADR-05 §5.3, A-32; byte-identical messages (golden test) |
 
 ### 4.2 Consumer
 
-**M2 built (storage); M3 planned (consumer loop).** Zoom into the **Consumer** container of [§3.1](#31-ingestion-and-observability), package `mibel-manager` in `nodes/manager/src/mibel_manager/` (A-29). M2 built what creates the database: settings, migrations and read-only roles, runnable by hand with `mibel-manager migrate`. In M3 the container runs `migrate` on start, then consumes (decision A-31).
+**M2 built (storage); M3 plan under review (consumer loop and container).** Zoom into the **Consumer** container of [§3.1](#31-ingestion-and-observability), package `mibel-manager` in `nodes/manager/src/mibel_manager/` (A-29). M2 built what creates the database: settings, migrations and read-only roles, runnable by hand with `mibel-manager migrate`. M3 adds `mibel-manager consume`: on start it runs the same migration step, then reads the Kafka topics and stores every message in TimescaleDB, committing Kafka offsets only after the database commit (decision A-31; M3 decisions pending).
 
 ```mermaid
 flowchart TB
@@ -295,17 +299,20 @@ flowchart TB
     classDef new fill:#d4edda,stroke:#28a745,stroke-width:3px,color:#000
     classDef changed fill:#fff3cd,stroke:#e0a800,stroke-width:3px,color:#000
     classDef removed fill:#f8d7da,stroke:#dc3545,stroke-width:3px,stroke-dasharray:6 4,color:#000
-    ENV[(".env · environment<br/><i>[Config: POSTGRES_*, GUEST_DB_PASSWORD]</i><br/>Connection and role passwords")]:::external
+    ENV[(".env · environment<br/><i>[Config: POSTGRES_*, GUEST_DB_PASSWORD, KAFKA_*]</i><br/>Connection, topics and role passwords")]:::changed
     DB[("TimescaleDB<br/><i>[Container: TimescaleDB 2.31, PostgreSQL 18]</i>")]:::container
-    KAF[["Kafka<br/><i>[Container]</i>"]]:::container
+    KAF[["Kafka<br/><i>[Container]</i><br/>mibel.raw.&lt;source&gt; · mibel.dlq"]]:::container
 
     subgraph CNS["Consumer · [Container: Python, mibel-manager]"]
-        CLI["cli<br/><i>[Component: argparse]</i><br/>mibel-manager migrate [--status] [--env-file] · consume (M3)"]:::component
-        SET["settings<br/><i>[Component]</i><br/>DatabaseSettings and .env reader,<br/>passwords never logged"]:::component
+        CLI["cli<br/><i>[Component: argparse]</i><br/>mibel-manager migrate [--status] [--env-file]<br/>· consume [--env-file]"]:::changed
+        SET["settings<br/><i>[Component]</i><br/>DatabaseSettings, KafkaSettings and .env reader,<br/>passwords never logged"]:::changed
         MGR["storage.migrations<br/><i>[Component: psycopg 3]</i><br/>Migrator: discovers, checks and applies<br/>migrations in order, one transaction each"]:::component
-        SQL[("storage/sql<br/><i>[Component: SQL files]</i><br/>0001_streaming_schema.sql …")]:::component
+        SQL[("storage/sql<br/><i>[Component: SQL files]</i><br/>0001_streaming_schema.sql<br/>0002_rejected_messages.sql")]:::changed
         ROL["storage.roles<br/><i>[Component: psycopg 3]</i><br/>Ensures read-only login roles (guest;<br/>grafana in M4) with passwords from the env"]:::component
-        LOOP["consumer loop<br/><i>[Component: confluent-kafka]</i><br/>Parse contract, dedup, store, commit offsets"]:::planned
+        RUN["consumer.runner<br/><i>[Component: confluent-kafka]</i><br/>Poll loop: decode → store → commit offsets;<br/>retries while the DB is down; stops on SIGTERM"]:::new
+        WIRE["mibel_common.contracts<br/><i>[Component: shared package, stdlib only]</i><br/>Encodes and decodes mibel.observations/1<br/>and mibel.dlq/1; same code as the ingestor"]:::new
+        MTR["consumer.metrics<br/><i>[Component: prometheus_client]</i><br/>/metrics: messages, rows, duplicates,<br/>rejections, lag"]:::new
+        WRI["storage.writer<br/><i>[Component: psycopg 3]</i><br/>StreamWriter: one transaction per message,<br/>INSERT … ON CONFLICT DO NOTHING"]:::new
     end
 
     CLI -->|"loads"| SET
@@ -315,9 +322,12 @@ flowchart TB
     MGR -->|"reads files, checks order and checksums"| SQL
     MGR -->|"advisory lock, applies pending,<br/>records in schema_migrations · SQL"| DB
     ROL -->|"CREATE/ALTER ROLE, grants SELECT · SQL"| DB
-    CLI -.->|"consume (M3)"| LOOP
-    LOOP -.->|"consumes · Kafka"| KAF
-    LOOP -.->|"inserts ON CONFLICT DO NOTHING · SQL"| DB
+    CLI -->|"consume: migrate step, then starts"| RUN
+    RUN -->|"polls, commits offsets · Kafka"| KAF
+    RUN -->|"decodes each message"| WIRE
+    RUN -->|"counts"| MTR
+    RUN -->|"stores decoded or rejected messages"| WRI
+    WRI -->|"inserts ingest_batches + observations,<br/>dlq_events, rejected_messages · SQL"| DB
 ```
 
 | Component | Code | Responsibility |
@@ -327,6 +337,12 @@ flowchart TB
 | storage.migrations | `mibel_manager/storage/migrations.py` | `Migration`, `discover_migrations` (a missing directory is an error), `Migrator` (`status`, `apply_pending`), `MigrationError` |
 | storage/sql | `mibel_manager/storage/sql/NNNN_<name>.sql` | Forward-only migrations, shipped as package data; an applied file must never change (checksum). `0001` creates the schema of §6 and the group role `mibel_readonly` (no login, `SELECT` only) |
 | storage.roles | `mibel_manager/storage/roles.py` | `ensure_readonly_roles`: creates or updates login roles (`guest` from `GUEST_DB_PASSWORD`) that are members of `mibel_readonly`, without other powers; passwords come only from the environment, never from SQL files |
+| consumer.runner *(M3, new)* | `mibel_manager/consumer/runner.py` | `ConsumerRunner`: subscribes to `^mibel\.raw\..*` and `mibel.dlq`, polls up to N messages, stores them, then commits their offsets (at-least-once delivery + idempotent inserts = each row stored once); backs off while the DB is unreachable; finishes the current poll and commits on SIGTERM |
+| mibel_common.contracts *(M3, new)* | `packages/mibel_common/mibel_common/contracts/wire.py` | Shared with the ingestor (A-32): `BatchMessage`, `DlqMessage`, `ObservationRow`, `encode_batch`/`encode_dlq`, `decode_message(value) -> BatchMessage \| DlqMessage`, `ContractError(reason)`. A failing row rejects the whole message. Pure functions, stdlib only |
+| consumer.metrics *(M3, new)* | `mibel_manager/consumer/metrics.py` | Prometheus counters and gauges served on `/metrics` (scraped from M4) |
+| storage.writer *(M3, new)* | `mibel_manager/storage/writer.py` | `StreamWriter`: `store_batch` (ingest_batches row + observation rows, one transaction), `store_dlq`, `store_rejected` (raw message that could not be decoded) |
+| settings *(M3, changed)* | `mibel_manager/settings.py` | adds `KafkaSettings` (`KAFKA_BOOTSTRAP_SERVERS`, `KAFKA_GROUP_ID`, topics) |
+| storage/sql *(M3, changed)* | `0002_rejected_messages.sql` | table for messages that are not a valid contract (pending decision) |
 
 **Run-time flow** (one run of `mibel-manager migrate`, by hand since M2 and on container start from M3):
 
@@ -350,6 +366,39 @@ sequenceDiagram
     C->>R: ensure_readonly_roles()
     R->>D: BEGIN · CREATE ROLE guest if missing · ALTER ROLE guest LOGIN PASSWORD … · GRANT mibel_readonly · COMMIT
     C-->>U: exit 0 (or 1 with the failing step)
+```
+
+**Run-time flow · M3 plan** (one poll of `mibel-manager consume`; the container runs it on start):
+
+```mermaid
+sequenceDiagram
+    participant K as Kafka
+    participant R as ConsumerRunner
+    participant X as contracts
+    participant W as StreamWriter
+    participant D as TimescaleDB
+    Note over R: on start: migrate step (§4.2 above), then subscribe<br/>^mibel\.raw\..* and mibel.dlq, group mibel-manager
+    loop until SIGTERM
+        R->>K: consume(up to N messages, timeout)
+        loop each message, in order
+            R->>X: decode_message(value)
+            alt mibel.observations/1
+                X-->>R: BatchMessage
+                R->>W: store_batch()
+                W->>D: BEGIN · INSERT ingest_batches · INSERT observations … ON CONFLICT DO NOTHING · COMMIT
+            else mibel.dlq/1
+                X-->>R: DlqMessage
+                R->>W: store_dlq()
+                W->>D: INSERT dlq_events ON CONFLICT DO NOTHING
+            else not a valid contract
+                X-->>R: ContractError(reason)
+                R->>W: store_rejected(topic, partition, offset, reason, raw)
+                W->>D: INSERT rejected_messages
+            end
+        end
+        R->>K: commit offsets of the stored messages
+    end
+    Note over R,D: DB unreachable → no commit; retry the same messages with backoff<br/>(Kafka keeps 7 days, the ingestor outbox 30 days)
 ```
 
 ---
@@ -475,6 +524,15 @@ erDiagram
         jsonb samples
         timestamptz received_at
     }
+    REJECTED_MESSAGES {
+        bigint rejected_id PK
+        text topic UK
+        int kafka_partition UK
+        bigint kafka_offset UK
+        text reason
+        bytea payload "raw message, capped"
+        timestamptz received_at
+    }
     SCHEMA_MIGRATIONS {
         int version PK
         text name
@@ -522,12 +580,17 @@ erDiagram
 
     SOURCES ||--o{ OBSERVATIONS : "defines"
     INGEST_BATCHES ||--o{ OBSERVATIONS : "lineage of"
+
+    classDef new fill:#d4edda,stroke:#28a745,stroke-width:3px,color:#000
+    class REJECTED_MESSAGES new
     NODES ||--o{ PREDICTIONS : "generates"
     PREDICTIONS }o--|| MODEL_EVAL_DAILY : "summarised in"
     OBSERVATIONS ||--o{ MODEL_EVAL_DAILY : "ground truth (continuous price)"
 ```
 
 **Built in M2** (migration [`0001_streaming_schema.sql`](../nodes/manager/src/mibel_manager/storage/sql/0001_streaming_schema.sql), A-31): `OBSERVATIONS` (hypertable on `event_time`, 7-day chunks, key = wire-contract `id` + `event_time` so a resent batch is ignored with `ON CONFLICT DO NOTHING`; forecasts are observations whose `available_at` is the issue time), `INGEST_BATCHES` (lineage of each `mibel.observations/1` batch), `DLQ_EVENTS` (`mibel.dlq/1` messages) and `SCHEMA_MIGRATIONS`. Read access through the group role `mibel_readonly`. The other tables (`SOURCES`, `PREDICTIONS`, `SKIPPED_WINDOWS`, `MODEL_EVAL_DAILY`, `NODES`) are still designs for later increments.
+
+**Plan of increment M3 (under review):** *new* `REJECTED_MESSAGES` (migration `0002`): Kafka messages the consumer cannot decode as `mibel.observations/1` or `mibel.dlq/1` (bad JSON, unknown contract, wrong row shape), kept with their position and reason so they are visible and the consumer can move on. Pending decision.
 
 > The **long format** (`source, variable, node`) means a new ingestor with new sources needs no migrations; registering the source in `SOURCES` is enough. Wide views are created for Superset.
 
