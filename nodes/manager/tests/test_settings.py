@@ -9,7 +9,11 @@ import pytest
 from mibel_manager.settings import (
     ConfigError,
     DatabaseSettings,
+    KafkaSettings,
+    MetricsSettings,
     load_database_settings,
+    load_kafka_settings,
+    load_metrics_settings,
     merge_environment,
     read_env_file,
     read_secret,
@@ -112,3 +116,60 @@ def test_the_process_environment_wins_over_the_env_file(tmp_path: Path) -> None:
 
 def test_without_env_file_only_the_process_environment_is_used() -> None:
     assert merge_environment(None, {"POSTGRES_DB": "other"}) == {"POSTGRES_DB": "other"}
+
+
+# ##################################################################################################
+# ######################################     KAFKA     #############################################
+# ##################################################################################################
+
+
+def test_kafka_defaults_reach_the_compose_broker_from_the_host() -> None:
+    settings = load_kafka_settings({})
+    assert settings == KafkaSettings("localhost:9092", "mibel-manager", r"^mibel\.raw\..*", "mibel.dlq")
+    assert settings.subscription() == [r"^mibel\.raw\..*", "mibel.dlq"]
+
+
+def test_kafka_values_come_from_the_environment() -> None:
+    environ = {
+        "KAFKA_BOOTSTRAP_SERVERS": "kafka:19092",
+        "KAFKA_GROUP_ID": "other-group",
+        "KAFKA_TOPIC_PATTERN": r"^test\..*",
+        "KAFKA_DLQ_TOPIC": "test.dlq",
+    }
+    assert load_kafka_settings(environ) == KafkaSettings("kafka:19092", "other-group", r"^test\..*", "test.dlq")
+
+
+def test_offsets_are_committed_by_hand_from_the_oldest_message() -> None:
+    config = load_kafka_settings({}).consumer_config()
+    assert config["enable.auto.commit"] is False
+    assert config["auto.offset.reset"] == "earliest"
+    assert config["group.id"] == "mibel-manager"
+
+
+@pytest.mark.parametrize(
+    ("pattern", "reason"),
+    [("mibel.raw.esios", "must start with"), ("^mibel.raw.(", "not a valid regular expression")],
+)
+def test_a_bad_topic_pattern_is_a_config_error(pattern: str, reason: str) -> None:
+    with pytest.raises(ConfigError, match=reason):
+        load_kafka_settings({"KAFKA_TOPIC_PATTERN": pattern})
+
+
+# ##################################################################################################
+# #####################################     METRICS     ############################################
+# ##################################################################################################
+
+
+def test_metrics_listen_on_loopback_by_default() -> None:
+    assert load_metrics_settings({}) == MetricsSettings("127.0.0.1", 9108)
+
+
+def test_metrics_address_comes_from_the_environment() -> None:
+    assert load_metrics_settings({"METRICS_HOST": "0.0.0.0", "METRICS_PORT": "9200"}) == MetricsSettings(
+        "0.0.0.0", 9200
+    )
+
+
+def test_an_invalid_metrics_port_names_its_variable() -> None:
+    with pytest.raises(ConfigError, match="METRICS_PORT must be between"):
+        load_metrics_settings({"METRICS_PORT": "0"})

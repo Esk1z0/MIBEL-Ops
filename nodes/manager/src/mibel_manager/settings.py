@@ -4,16 +4,20 @@ The variable names are the ones of the Docker Compose ``.env`` (``nodes/manager/
 the same file serves the containers and a process started by hand on the host. Passwords are never part of
 ``repr`` or of any text meant for logs (AGENTS.md §3).
 
-References: A-29, A-31 in docs/06_technical_decisions.md · docs/03_diagrams.md §4.2.
+Three groups: the database (``POSTGRES_*``), Kafka for the consumer (``KAFKA_*``) and the consumer's
+Prometheus endpoint (``METRICS_*``). Kafka has no authentication yet: its security settings come in M5.
+
+References: A-29, A-31, A-32 in docs/06_technical_decisions.md · docs/03_diagrams.md §4.2.
 """
 
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TypedDict
+from typing import Any, TypedDict
 
 
 # ##################################################################################################
@@ -32,6 +36,25 @@ DEFAULT_HOST = "localhost"
 DEFAULT_PORT = 5432
 DEFAULT_DATABASE = "mibel"
 DEFAULT_USER = "mibel"
+
+BOOTSTRAP_VARIABLE = "KAFKA_BOOTSTRAP_SERVERS"
+GROUP_VARIABLE = "KAFKA_GROUP_ID"
+TOPIC_PATTERN_VARIABLE = "KAFKA_TOPIC_PATTERN"
+DLQ_TOPIC_VARIABLE = "KAFKA_DLQ_TOPIC"
+METRICS_HOST_VARIABLE = "METRICS_HOST"
+METRICS_PORT_VARIABLE = "METRICS_PORT"
+
+# a process on the host reaches the Compose broker on its EXTERNAL listener; the container uses kafka:19092
+DEFAULT_BOOTSTRAP = "localhost:9092"
+DEFAULT_GROUP = "mibel-manager"
+DEFAULT_TOPIC_PATTERN = r"^mibel\.raw\..*"
+DEFAULT_DLQ_TOPIC = "mibel.dlq"
+# loopback by default: inside the container Compose sets 0.0.0.0 and publishes the port on 127.0.0.1 only
+DEFAULT_METRICS_HOST = "127.0.0.1"
+DEFAULT_METRICS_PORT = 9108
+
+# librdkafka treats a subscription that starts with "^" as a regular expression, anything else as a name
+REGEX_SUBSCRIPTION_PREFIX = "^"
 
 # .env.example values look like <choose-a-password>; one left unchanged is not a real secret
 PLACEHOLDER_START = "<"
@@ -87,6 +110,41 @@ class DatabaseSettings:
         return f"{self.user}@{self.host}:{self.port}/{self.database}"
 
 
+@dataclass(frozen=True)
+class KafkaSettings:
+    """Which broker the consumer reads, as which group, and which topics."""
+
+    bootstrap_servers: str
+    group_id: str
+    topic_pattern: str
+    dlq_topic: str
+
+    def subscription(self) -> list[str]:
+        """Return the topics to subscribe to: the raw-data pattern and the DLQ topic."""
+        return [self.topic_pattern, self.dlq_topic]
+
+    def consumer_config(self) -> dict[str, Any]:
+        """Return the ``confluent_kafka.Consumer`` configuration.
+
+        Offsets are committed by hand after the database commit (at-least-once, A-32), and a group with no
+        committed offset starts from the oldest message Kafka still keeps (7 days).
+        """
+        return {
+            "bootstrap.servers": self.bootstrap_servers,
+            "group.id": self.group_id,
+            "enable.auto.commit": False,
+            "auto.offset.reset": "earliest",
+        }
+
+
+@dataclass(frozen=True)
+class MetricsSettings:
+    """Where the consumer serves its Prometheus ``/metrics`` endpoint."""
+
+    host: str
+    port: int
+
+
 # ##################################################################################################
 # #######################################     PUBLIC API     #######################################
 # ##################################################################################################
@@ -104,10 +162,41 @@ def load_database_settings(environ: Mapping[str, str] | None = None) -> Database
     variables = os.environ if environ is None else environ
     return DatabaseSettings(
         host=variables.get(HOST_VARIABLE) or DEFAULT_HOST,
-        port=_parse_port(variables.get(PORT_VARIABLE)),
+        port=_parse_port(variables.get(PORT_VARIABLE), PORT_VARIABLE, DEFAULT_PORT),
         database=variables.get(DATABASE_VARIABLE) or DEFAULT_DATABASE,
         user=variables.get(USER_VARIABLE) or DEFAULT_USER,
         password=read_secret(variables, PASSWORD_VARIABLE),
+    )
+
+
+def load_kafka_settings(environ: Mapping[str, str] | None = None) -> KafkaSettings:
+    """Build the Kafka settings of the consumer from the environment; every value has a default.
+
+    Raises:
+        ConfigError: the topic pattern is not a regular expression starting with ``^``, so librdkafka
+            would take it as a plain topic name and silently subscribe to nothing.
+    """
+    variables = os.environ if environ is None else environ
+    topic_pattern = variables.get(TOPIC_PATTERN_VARIABLE) or DEFAULT_TOPIC_PATTERN
+    _check_topic_pattern(topic_pattern)
+    return KafkaSettings(
+        bootstrap_servers=variables.get(BOOTSTRAP_VARIABLE) or DEFAULT_BOOTSTRAP,
+        group_id=variables.get(GROUP_VARIABLE) or DEFAULT_GROUP,
+        topic_pattern=topic_pattern,
+        dlq_topic=variables.get(DLQ_TOPIC_VARIABLE) or DEFAULT_DLQ_TOPIC,
+    )
+
+
+def load_metrics_settings(environ: Mapping[str, str] | None = None) -> MetricsSettings:
+    """Build the address of the ``/metrics`` endpoint from the environment.
+
+    Raises:
+        ConfigError: the port is not a valid number.
+    """
+    variables = os.environ if environ is None else environ
+    return MetricsSettings(
+        host=variables.get(METRICS_HOST_VARIABLE) or DEFAULT_METRICS_HOST,
+        port=_parse_port(variables.get(METRICS_PORT_VARIABLE), METRICS_PORT_VARIABLE, DEFAULT_METRICS_PORT),
     )
 
 
@@ -159,17 +248,27 @@ def read_secret(variables: Mapping[str, str], name: str) -> str:
 # ##################################################################################################
 
 
-def _parse_port(text: str | None) -> int:
-    """Return the TCP port, or the default when the variable is unset or empty."""
+def _parse_port(text: str | None, variable: str, default: int) -> int:
+    """Return the TCP port in ``variable``, or ``default`` when it is unset or empty."""
     if not text:
-        return DEFAULT_PORT
+        return default
     try:
         port = int(text)
     except ValueError:
-        raise ConfigError(f"{PORT_VARIABLE} must be a number, got {text!r}") from None
+        raise ConfigError(f"{variable} must be a number, got {text!r}") from None
     if not 1 <= port <= MAX_PORT:
-        raise ConfigError(f"{PORT_VARIABLE} must be between 1 and {MAX_PORT}, got {port}")
+        raise ConfigError(f"{variable} must be between 1 and {MAX_PORT}, got {port}")
     return port
+
+
+def _check_topic_pattern(pattern: str) -> None:
+    """Refuse a topic pattern that librdkafka would not read as a regular expression, or that is invalid."""
+    if not pattern.startswith(REGEX_SUBSCRIPTION_PREFIX):
+        raise ConfigError(f"{TOPIC_PATTERN_VARIABLE} must start with {REGEX_SUBSCRIPTION_PREFIX!r}, got {pattern!r}")
+    try:
+        re.compile(pattern)
+    except re.error as exc:
+        raise ConfigError(f"{TOPIC_PATTERN_VARIABLE} is not a valid regular expression: {exc}") from None
 
 
 def _is_placeholder(value: str) -> bool:
