@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+import os
+import signal
+import socket
+import threading
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 
 import pytest
 
+from conftest import KafkaNamespace
 from mibel_manager import cli
 from mibel_manager.settings import DatabaseSettings
 from mibel_manager.storage import roles
@@ -108,3 +113,53 @@ def test_an_unreachable_database_fails_without_showing_the_password(capsys: pyte
     error = capsys.readouterr().err
     assert "database error" in error
     assert FAKE_PASSWORD not in error
+
+
+# ##################################################################################################
+# #######################################     CONSUME     ##########################################
+# ##################################################################################################
+
+
+SIGNAL_DELAY_SECONDS = 3.0
+
+
+@pytest.fixture
+def restore_signal_handlers() -> Iterator[None]:
+    """Put back the SIGTERM and SIGINT handlers that ``consume`` replaces."""
+    saved = {stop_signal: signal.getsignal(stop_signal) for stop_signal in cli.STOP_SIGNALS}
+    yield
+    for stop_signal, handler in saved.items():
+        signal.signal(stop_signal, handler)
+
+
+def _free_port() -> int:
+    """Return a TCP port that is free on the loopback interface right now."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port: int = probe.getsockname()[1]
+        return port
+
+
+def test_consume_migrates_runs_and_stops_cleanly_on_sigterm(
+    empty_database: DatabaseSettings,
+    test_role: LoginRole,
+    kafka_namespace: KafkaNamespace,
+    restore_signal_handlers: None,
+) -> None:
+    environ = {
+        **_environ(empty_database),
+        test_role.password_variable: FAKE_PASSWORD,
+        "KAFKA_BOOTSTRAP_SERVERS": kafka_namespace.bootstrap_servers,
+        "KAFKA_GROUP_ID": f"{kafka_namespace.prefix}.group",
+        "KAFKA_TOPIC_PATTERN": kafka_namespace.pattern,
+        "KAFKA_DLQ_TOPIC": f"{kafka_namespace.prefix}.dlq",
+        "METRICS_PORT": str(_free_port()),
+    }
+    timer = threading.Timer(SIGNAL_DELAY_SECONDS, os.kill, (os.getpid(), signal.SIGTERM))
+    timer.start()
+    try:
+        assert _run(["consume"], environ) == cli.EXIT_OK
+    finally:
+        timer.cancel()
+    # the migrate step ran before consuming
+    assert _run(["migrate", "--status"], environ) == cli.EXIT_OK

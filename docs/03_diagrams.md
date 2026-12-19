@@ -312,6 +312,7 @@ flowchart TB
         RUN["consumer.runner<br/><i>[Component: confluent-kafka]</i><br/>Poll loop: decode → store → commit offsets;<br/>retries while the DB is down; stops on SIGTERM"]:::new
         WIRE["mibel_common.contracts<br/><i>[Component: shared package, stdlib only]</i><br/>Encodes and decodes mibel.observations/1<br/>and mibel.dlq/1; same code as the ingestor"]:::new
         MTR["consumer.metrics<br/><i>[Component: prometheus_client]</i><br/>/metrics: messages, rows, duplicates,<br/>rejections, lag"]:::new
+        LOG["logs<br/><i>[Component: logging]</i><br/>JSON lines on stdout, never payloads"]:::new
         WRI["storage.writer<br/><i>[Component: psycopg 3]</i><br/>StreamWriter: one transaction per message,<br/>INSERT … ON CONFLICT DO NOTHING"]:::new
     end
 
@@ -326,6 +327,7 @@ flowchart TB
     RUN -->|"polls, commits offsets · Kafka"| KAF
     RUN -->|"decodes each message"| WIRE
     RUN -->|"counts"| MTR
+    RUN -->|"logs a summary per poll"| LOG
     RUN -->|"stores decoded or rejected messages"| WRI
     WRI -->|"inserts ingest_batches + observations,<br/>dlq_events, rejected_messages · SQL"| DB
 ```
@@ -337,9 +339,10 @@ flowchart TB
 | storage.migrations | `mibel_manager/storage/migrations.py` | `Migration`, `discover_migrations` (a missing directory is an error), `Migrator` (`status`, `apply_pending`), `MigrationError` |
 | storage/sql | `mibel_manager/storage/sql/NNNN_<name>.sql` | Forward-only migrations, shipped as package data; an applied file must never change (checksum). `0001` creates the schema of §6 and the group role `mibel_readonly` (no login, `SELECT` only) |
 | storage.roles | `mibel_manager/storage/roles.py` | `ensure_readonly_roles`: creates or updates login roles (`guest` from `GUEST_DB_PASSWORD`) that are members of `mibel_readonly`, without other powers; passwords come only from the environment, never from SQL files |
-| consumer.runner *(M3, new)* | `mibel_manager/consumer/runner.py` | `ConsumerRunner`: subscribes to `^mibel\.raw\..*` and `mibel.dlq`, polls up to N messages, stores them, then commits their offsets (at-least-once delivery + idempotent inserts = each row stored once); backs off while the DB is unreachable; finishes the current poll and commits on SIGTERM |
+| consumer.runner *(M3, new)* | `mibel_manager/consumer/runner.py` | `ConsumerRunner`: subscribes to `^mibel\.raw\..*` and `mibel.dlq`, polls up to 100 messages (1 s), stores them, then commits their offsets synchronously (at-least-once delivery + idempotent inserts = each row stored once); pauses its partitions and retries with backoff while the DB is unreachable; finishes the current poll and commits on SIGTERM (A-33) |
 | mibel_common.contracts *(M3, new)* | `packages/mibel_common/mibel_common/contracts/wire.py` | Shared with the ingestor (A-32): `BatchMessage`, `DlqMessage`, `ObservationRow`, `encode_batch`/`encode_dlq`, `decode_message(value) -> BatchMessage \| DlqMessage`, `ContractError(reason)`. A failing row rejects the whole message. Pure functions, stdlib only |
 | consumer.metrics *(M3, new)* | `mibel_manager/consumer/metrics.py` | Prometheus counters and gauges served on `/metrics` (scraped from M4) |
+| logs *(M3, new)* | `mibel_manager/logs.py` | `configure_logging`: one JSON object per line on stdout (`docker logs`); positions and reasons only, never message payloads (A-33) |
 | storage.writer *(M3, new)* | `mibel_manager/storage/writer.py` | `StreamWriter`: `store_batch` (ingest_batches row + observation rows, one transaction), `store_dlq`, `store_rejected` (raw message that could not be decoded) |
 | settings *(M3, changed)* | `mibel_manager/settings.py` | adds `KafkaSettings` (`KAFKA_BOOTSTRAP_SERVERS`, `KAFKA_GROUP_ID`, topics) |
 | storage/sql *(M3, changed)* | `0002_rejected_messages.sql` | table for messages that are not a valid contract (pending decision) |
@@ -398,7 +401,8 @@ sequenceDiagram
         end
         R->>K: commit offsets of the stored messages
     end
-    Note over R,D: DB unreachable → no commit; retry the same messages with backoff<br/>(Kafka keeps 7 days, the ingestor outbox 30 days)
+    Note over R,D: DB unreachable → pause partitions, keep polling (stay in the group),<br/>reconnect with backoff 1 → 30 s, retry the same message; no commit meanwhile (A-33)<br/>DB refuses one message → rejected_messages with its SQLSTATE
+    Note over R,K: every 60 s: lag from the partition watermarks → /metrics
 ```
 
 ---
@@ -530,7 +534,8 @@ erDiagram
         int kafka_partition UK
         bigint kafka_offset UK
         text reason
-        bytea payload "raw message, capped"
+        bytea payload "first 64 KiB of the message"
+        int payload_size "full length"
         timestamptz received_at
     }
     SCHEMA_MIGRATIONS {

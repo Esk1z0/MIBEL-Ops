@@ -1,10 +1,11 @@
-"""Command line of the manager: ``mibel-manager migrate [--status] [--env-file PATH]``.
+"""Command line of the manager: ``mibel-manager migrate [--status] [--env-file PATH]`` and ``consume``.
 
 ``migrate`` applies the pending SQL migrations and then ensures the read-only login roles; ``--status``
-only reports which migrations are applied or pending. Run by hand in M2, and on container start from M3
-(docs/03_diagrams.md §4.2, run-time flow).
+only reports which migrations are applied or pending. ``consume`` runs the same migrate step, starts the
+``/metrics`` endpoint and the Kafka consumer loop until SIGTERM or SIGINT; it is the container's command
+(docs/03_diagrams.md §4.2, run-time flows).
 
-Exit codes: 0 success, 1 a step failed (the message names it, never a password).
+Exit codes: 0 success or clean stop, 1 a step failed (the message names it, never a password).
 
 References: A-31 in docs/06_technical_decisions.md.
 """
@@ -12,14 +13,26 @@ References: A-31 in docs/06_technical_decisions.md.
 from __future__ import annotations
 
 import argparse
+import signal
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 import psycopg
+from confluent_kafka import Consumer, KafkaException
 
 from mibel_manager import __version__
-from mibel_manager.settings import ConfigError, load_database_settings, merge_environment
+from mibel_manager.consumer.metrics import ConsumerMetrics, start_metrics_server
+from mibel_manager.consumer.runner import ConsumerRunner
+from mibel_manager.logs import configure_logging
+from mibel_manager.settings import (
+    ConfigError,
+    DatabaseSettings,
+    load_database_settings,
+    load_kafka_settings,
+    load_metrics_settings,
+    merge_environment,
+)
 from mibel_manager.storage.migrations import MigrationError, MigrationStatus, Migrator, discover_migrations
 from mibel_manager.storage.roles import ensure_readonly_roles
 
@@ -32,6 +45,9 @@ from mibel_manager.storage.roles import ensure_readonly_roles
 EXIT_OK = 0
 EXIT_FAILED = 1
 PROGRAM = "mibel-manager"
+COMMAND_MIGRATE = "migrate"
+COMMAND_CONSUME = "consume"
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT)
 
 
 # ##################################################################################################
@@ -49,10 +65,15 @@ def main(argv: Sequence[str] | None = None, environ: Mapping[str, str] | None = 
     arguments = _build_parser().parse_args(argv)
     try:
         variables = merge_environment(arguments.env_file, environ)
-        if arguments.status:
+        if arguments.command == COMMAND_CONSUME:
+            _consume(variables)
+        elif arguments.status:
             _print_status(variables)
         else:
             _migrate(variables)
+    except KafkaException as exc:
+        print(f"{PROGRAM}: kafka error: {exc}", file=sys.stderr)
+        return EXIT_FAILED
     except (ConfigError, MigrationError) as exc:
         print(f"{PROGRAM}: {exc}", file=sys.stderr)
         return EXIT_FAILED
@@ -72,15 +93,22 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=PROGRAM, description="MIBEL-Ops manager node.")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
-    migrate = commands.add_parser("migrate", help="apply pending DB migrations, then ensure read-only roles")
+    migrate = commands.add_parser(COMMAND_MIGRATE, help="apply pending DB migrations, then ensure read-only roles")
     migrate.add_argument("--status", action="store_true", help="only list applied and pending migrations")
-    migrate.add_argument(
+    _add_env_file_option(migrate)
+    consume = commands.add_parser(COMMAND_CONSUME, help="migrate, then store the Kafka messages until stopped")
+    _add_env_file_option(consume)
+    return parser
+
+
+def _add_env_file_option(parser: argparse.ArgumentParser) -> None:
+    """Add ``--env-file`` to a command."""
+    parser.add_argument(
         "--env-file",
         type=Path,
         default=None,
         help="Compose .env to read (the process environment wins over it)",
     )
-    return parser
 
 
 def _migrate(variables: Mapping[str, str]) -> None:
@@ -94,6 +122,35 @@ def _migrate(variables: Mapping[str, str]) -> None:
         print(f"applied {migration.version:04d}_{migration.name}")
     for role in ensure_readonly_roles(settings, variables):
         print(f"read-only role ready: {role}")
+
+
+def _consume(variables: Mapping[str, str]) -> None:
+    """Migrate, serve ``/metrics`` and run the consumer loop until SIGTERM or SIGINT."""
+    configure_logging()
+    kafka_settings = load_kafka_settings(variables)
+    metrics_settings = load_metrics_settings(variables)
+    _migrate(variables)
+    database_settings = load_database_settings(variables)
+    metrics = ConsumerMetrics()
+    start_metrics_server(metrics_settings, metrics)
+    runner = ConsumerRunner(
+        consumer=Consumer(kafka_settings.consumer_config()),
+        connect=_connection_factory(database_settings),
+        subscription=kafka_settings.subscription(),
+        metrics=metrics,
+    )
+    for stop_signal in STOP_SIGNALS:
+        signal.signal(stop_signal, lambda _signal, _frame: runner.stop())
+    runner.run()
+
+
+def _connection_factory(settings: DatabaseSettings) -> Callable[[], psycopg.Connection[tuple[object, ...]]]:
+    """Return a function that opens a new autocommit connection (the runner reconnects after a failure)."""
+
+    def connect() -> psycopg.Connection[tuple[object, ...]]:
+        return psycopg.connect(**settings.connection_kwargs(), autocommit=True)
+
+    return connect
 
 
 def _print_status(variables: Mapping[str, str]) -> None:
