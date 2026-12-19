@@ -71,7 +71,7 @@ def test_the_migration_can_run_when_the_role_already_exists(make_database: Calla
     # mibel_readonly belongs to the server: a second database (or a rebuilt one) finds it already created
     Migrator(make_database(), discover_migrations()).apply_pending()
     applied = Migrator(make_database(), discover_migrations()).apply_pending()
-    assert [migration.version for migration in applied] == [1]
+    assert [migration.version for migration in applied] == [1, 2]
 
 
 # ##################################################################################################
@@ -115,7 +115,7 @@ def test_the_readonly_role_reads_every_table_including_new_chunks(
     # a week after the first row: a chunk created after the GRANT must be readable too
     _insert_observation(connection, "2026-12-09T10:00:00Z")
     connection.execute("SET ROLE mibel_readonly")
-    for table in ("observations", "ingest_batches", "dlq_events", "schema_migrations"):
+    for table in ("observations", "ingest_batches", "dlq_events", "rejected_messages", "schema_migrations"):
         connection.execute(sql.SQL("SELECT * FROM {}").format(sql.Identifier(table))).fetchall()
 
 

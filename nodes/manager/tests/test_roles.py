@@ -10,19 +10,11 @@ import pytest
 from psycopg import sql
 
 from mibel_manager.settings import ConfigError, DatabaseSettings
-from mibel_manager.storage.migrations import Migrator, discover_migrations
 from mibel_manager.storage.roles import LoginRole, ensure_readonly_roles
 
 
 FIRST_PASSWORD = "FAKE-PASSWORD-ONE"
 SECOND_PASSWORD = "FAKE-PASSWORD-TWO"
-
-
-@pytest.fixture
-def migrated_database(empty_database: DatabaseSettings) -> DatabaseSettings:
-    """Return a throwaway database with every packaged migration applied."""
-    Migrator(empty_database, discover_migrations()).apply_pending()
-    return empty_database
 
 
 def _as_role(settings: DatabaseSettings, role: LoginRole, password: str) -> DatabaseSettings:

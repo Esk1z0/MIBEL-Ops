@@ -10,8 +10,12 @@ readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
 # psycopg 3 with its bundled libpq, so no system PostgreSQL client is needed (A-31)
+# mibel-common (shared wire contract) is installed from packages/mibel_common, never from PyPI: not listed
+# here on purpose, so pip never looks it up on the index (A-32)
 dependencies = [
     "psycopg[binary]>=3.2",
+    "prometheus-client>=0.19",   # consumer /metrics (A-32)
+    "confluent-kafka>=2.3",      # consumer; required, unlike the ingestor's optional sink (A-32)
 ]
 
 [project.scripts]

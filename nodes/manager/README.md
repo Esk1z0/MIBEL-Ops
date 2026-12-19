@@ -32,7 +32,9 @@ development only, Kafka security comes before any real ingestor connects (A-29).
 | kafka-ui (`dev` profile only) | `kafbat/kafka-ui:v1.5.0` | http://localhost:8080 |
 
 ## Create or update the database
-From `nodes/manager/`, with the services up and the package installed (`pip install -e ".[dev]"`):
+From `nodes/manager/`, with the services up and the packages installed: first the shared wire contract,
+always from the repository (`pip install -e ../../packages/mibel_common --config-settings editable_mode=compat`,
+A-32), then `pip install -e ".[dev]"`:
 
 ```bash
 mibel-manager migrate --status --env-file deploy/.env   # list applied and pending migrations, change nothing
