@@ -130,10 +130,18 @@ def _resolve_mode(mode: str | None) -> RunMode:
 The maintainer reviews every change before it grows. Work in small, confirmed steps:
 
 1. **Plan first.** Before writing code, list the classes/functions to create or change, one line each, and every open decision. The plan includes the C4 diagrams required by §10.3, drawn for the target state with new, changed and removed elements marked. Wait for the OK. The approved diagram is the contract: if the implementation needs to depart from it, stop, update the diagram and ask.
-2. **One class at a time.** Write one class (or one small group of related functions) with its tests, run lint and tests, show it and **stop** until the maintainer confirms it does what was asked.
-3. **No unrequested decisions.** If something needs a choice that is not in the request or in `docs/` (a new option, a threshold, a dependency, a behaviour change), ask; do not pick one silently.
-4. **No extra scope.** Fixes or ideas found on the way are listed, not implemented.
-5. **Exceptions:** mechanical changes the maintainer asked for in bulk (renames, formatting) may be done in one step.
+2. **Pre-implementation report, before every increment.** Before writing the code of each increment (one class, or the group of pieces the maintainer asked to review together), send a report and wait for the answer. It contains, in this order:
+   1. *Scope*: what the increment does and what it leaves for later, in a few lines.
+   2. *Diagrams*: the C4 diagrams that cover it (links to their sections in [docs/03_diagrams.md](docs/03_diagrams.md), plus an excerpt of the part it touches), and any change the increment needs in them, already drawn with the change styles.
+   3. *Files*: every file to create, modify or delete, with the classes and functions in each, one line per item.
+   4. *Decisions*: every choice not settled by the request, `docs/` or an ADR, as numbered questions, each with the options, their trade-offs and a recommendation.
+   5. *Tests and verification*: what will be tested and how (unit, integration, which services are needed), and anything that cannot be verified.
+
+   No code is written until the maintainer answers. Decisions taken in the answer are recorded (ADR-00 or the affected document) in the same increment.
+3. **One class at a time.** Write one class (or one small group of related functions) with its tests, run lint and tests, show it and **stop** until the maintainer confirms it does what was asked.
+4. **No unrequested decisions.** If something needs a choice that is not in the request or in `docs/` (a new option, a threshold, a dependency, a behaviour change), ask; do not pick one silently.
+5. **No extra scope.** Fixes or ideas found on the way are listed, not implemented.
+6. **Exceptions:** mechanical changes the maintainer asked for in bulk (renames, formatting) may be done in one step.
 
 ## 10. Architecture diagrams (C4)
 The maintainer must be able to zoom from the whole system down to any component **before** it is built, not ask for explanations afterwards. Architecture is documented with the [C4 model](https://c4model.com), as Mermaid `flowchart` diagrams, **all of them in [docs/03_diagrams.md](docs/03_diagrams.md)** so that `docs/` alone explains the repository. The `c4-plan` skill (`.claude/skills/c4-plan/`) applies this section; other agents follow it by hand.
