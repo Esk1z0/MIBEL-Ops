@@ -29,8 +29,9 @@ applies [AGENTS.md](../../../AGENTS.md) §9.1 and §10. If they disagree with th
 
 ## Phase 2 · During the work
 
-- Before the code of each increment, send the pre-implementation report of AGENTS.md §9.2 (scope, diagrams
-  with an excerpt, files, decisions with a recommendation, tests) and wait for the answer.
+- Before the code of each increment, send the increment report (*informe de incremento*) of AGENTS.md §9.2
+  (where we are, scope, diagrams with an excerpt and explanation, files, decisions with a recommendation,
+  tests, how we proceed) and wait for the answer.
 
 - The approved diagram is the contract. If the implementation needs a different element, relation or
   responsibility, stop, update the diagram (still marked) and ask before continuing.
