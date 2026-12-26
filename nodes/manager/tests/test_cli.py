@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import signal
 import socket
@@ -145,6 +146,7 @@ def test_consume_migrates_runs_and_stops_cleanly_on_sigterm(
     test_role: LoginRole,
     kafka_namespace: KafkaNamespace,
     restore_signal_handlers: None,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     environ = {
         **_environ(empty_database),
@@ -161,5 +163,8 @@ def test_consume_migrates_runs_and_stops_cleanly_on_sigterm(
         assert _run(["consume"], environ) == cli.EXIT_OK
     finally:
         timer.cancel()
-    # the migrate step ran before consuming
-    assert _run(["migrate", "--status"], environ) == cli.EXIT_OK
+    # every line of `docker logs` is JSON, including the migrate step that ran before consuming
+    lines = capsys.readouterr().out.splitlines()
+    messages = [json.loads(line)["message"] for line in lines]
+    assert "applied 0001_streaming_schema" in messages
+    assert "consumer stopped" in messages

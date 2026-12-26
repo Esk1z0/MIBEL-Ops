@@ -46,8 +46,7 @@ LAG_INTERVAL_SECONDS = 60.0
 WATERMARK_TIMEOUT_SECONDS = 5.0
 RETRY_FIRST_SECONDS = 1.0
 RETRY_MAX_SECONDS = 30.0
-# librdkafka's "no committed offset yet" marker for a partition position
-OFFSET_UNKNOWN = -1001
+COMMITTED_TIMEOUT_SECONDS = 5.0
 
 LOGGER = logging.getLogger("mibel_manager.consumer")
 
@@ -77,7 +76,7 @@ class KafkaConsumer(Protocol):
     def pause(self, partitions: list[TopicPartition]) -> None: ...
     def resume(self, partitions: list[TopicPartition]) -> None: ...
     def seek(self, partition: TopicPartition) -> None: ...
-    def position(self, partitions: list[TopicPartition]) -> list[TopicPartition]: ...
+    def committed(self, partitions: list[TopicPartition], timeout: float = ...) -> list[TopicPartition]: ...
     def get_watermark_offsets(
         self, partition: TopicPartition, timeout: float = ..., cached: bool = ...
     ) -> tuple[int, int]: ...
@@ -279,24 +278,27 @@ class ConsumerRunner:
         now = self._clock()
         if now < self._next_lag_update:
             return
-        self._next_lag_update = now + LAG_INTERVAL_SECONDS
         partitions = self._consumer.assignment()
         if not partitions:
-            return
+            return  # not assigned yet: try again on the next poll, so the gauge appears without a minute's wait
+        self._next_lag_update = now + LAG_INTERVAL_SECONDS
         try:
-            positions = self._consumer.position(partitions)
-            for position in positions:
-                self._metrics.set_lag(position.topic, position.partition, self._lag_of(position))
+            # committed, not position: offsets are committed after storing, so this is exactly "not stored
+            # yet", and it survives a rebalance (position() is unknown until a partition gets new messages)
+            committed_offsets = self._consumer.committed(partitions, timeout=COMMITTED_TIMEOUT_SECONDS)
+            for committed in committed_offsets:
+                self._metrics.set_lag(committed.topic, committed.partition, self._lag_of(committed))
         except KafkaException as exc:
             LOGGER.warning("could not read the lag", extra={"error": str(exc)})
 
-    def _lag_of(self, position: TopicPartition) -> int:
-        """Return how many messages of one partition are after the consumer's position."""
+    def _lag_of(self, committed: TopicPartition) -> int:
+        """Return how many messages of one partition come after its committed offset (all, if none)."""
         low, high = self._consumer.get_watermark_offsets(
-            TopicPartition(position.topic, position.partition),
+            TopicPartition(committed.topic, committed.partition),
             timeout=WATERMARK_TIMEOUT_SECONDS,
         )
-        start = position.offset if position.offset != OFFSET_UNKNOWN else low
+        # a negative offset is librdkafka's "nothing committed yet" (OFFSET_INVALID)
+        start = committed.offset if committed.offset >= 0 else low
         return max(high - start, 0)
 
     # --- database ---

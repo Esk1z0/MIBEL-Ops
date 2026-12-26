@@ -98,6 +98,7 @@ class FakeConsumer:
     while_paused: list[FakeMessage] = field(default_factory=list)
     closed: bool = False
     watermark_reads: int = 0
+    committed_offset: int = 7
     seeks: list[TopicPartition] = field(default_factory=list)
     on_commit: Callable[[], None] = lambda: None
 
@@ -131,8 +132,8 @@ class FakeConsumer:
     def seek(self, partition: TopicPartition) -> None:
         self.seeks.append(partition)
 
-    def position(self, partitions: list[TopicPartition]) -> list[TopicPartition]:
-        return [TopicPartition(TOPIC, 0, 7)]
+    def committed(self, partitions: list[TopicPartition], timeout: float = -1) -> list[TopicPartition]:
+        return [TopicPartition(TOPIC, 0, self.committed_offset)]
 
     def get_watermark_offsets(
         self, partition: TopicPartition, timeout: float = -1, cached: bool = False
@@ -348,6 +349,13 @@ def test_the_lag_is_read_at_most_once_a_minute(migrated_database: DatabaseSettin
     assert LAG_INTERVAL_SECONDS == 60.0
 
 
+def test_the_lag_counts_every_message_when_nothing_is_committed(migrated_database: DatabaseSettings) -> None:
+    harness = _harness([[]], migrated_database)
+    harness.consumer.committed_offset = -1001  # librdkafka's OFFSET_INVALID
+    harness.runner.run()
+    assert _metric(harness.metrics, "mibel_consumer_lag_messages", {"topic": TOPIC, "partition": "0"}) == 10
+
+
 # ##################################################################################################
 # ##############################     REAL KAFKA (INTEGRATION)     ##################################
 # ##################################################################################################
@@ -393,12 +401,59 @@ def test_messages_flow_from_kafka_to_the_database(
     assert _committed_offsets(settings, produced) == 2
 
 
+def test_the_lag_is_zero_after_a_restart_with_nothing_new(
+    migrated_database: DatabaseSettings, produced: KafkaNamespace
+) -> None:
+    # regression: after a rebalance position() is unknown for idle partitions; the lag must still be 0
+    settings = KafkaSettings(
+        bootstrap_servers=produced.bootstrap_servers,
+        group_id=f"{produced.prefix}.group",
+        topic_pattern=produced.pattern,
+        dlq_topic=f"{produced.prefix}.dlq",
+    )
+    _consume_until_stored(settings, migrated_database)
+    metrics = ConsumerMetrics()
+    runner = ConsumerRunner(
+        consumer=Consumer(settings.consumer_config()),
+        connect=_connector(migrated_database),
+        subscription=settings.subscription(),
+        metrics=metrics,
+    )
+    labels = {"topic": produced.raw_topic("synthetic"), "partition": "0"}
+    # the second runner of the same group gets the partitions again (a rebalance) with nothing new to read
+    thread = threading.Thread(target=runner.run)
+    thread.start()
+    try:
+        _wait_until(lambda: metrics.registry.get_sample_value("mibel_consumer_lag_messages", labels) is not None)
+    finally:
+        runner.stop()
+        thread.join(INTEGRATION_TIMEOUT_SECONDS)
+    assert metrics.registry.get_sample_value("mibel_consumer_lag_messages", labels) == 0
+
+
+def _consume_until_stored(settings: KafkaSettings, database: DatabaseSettings) -> None:
+    """Run a runner until the produced batch, DLQ and broken message are stored, then stop it."""
+    runner = ConsumerRunner(
+        consumer=Consumer(settings.consumer_config()),
+        connect=_connector(database),
+        subscription=settings.subscription(),
+        metrics=ConsumerMetrics(),
+    )
+    thread = threading.Thread(target=runner.run)
+    thread.start()
+    try:
+        _wait_until(lambda: _count(database, "rejected_messages") == 1 and _count(database, "dlq_events") == 1)
+    finally:
+        runner.stop()
+        thread.join(INTEGRATION_TIMEOUT_SECONDS)
+
+
 def _wait_until(condition: Callable[[], bool]) -> None:
     """Poll ``condition`` until it holds or ``INTEGRATION_TIMEOUT_SECONDS`` pass."""
     deadline = time.monotonic() + INTEGRATION_TIMEOUT_SECONDS
     while not condition():
         if time.monotonic() > deadline:
-            raise AssertionError("the consumer did not store the messages in time")
+            raise AssertionError("the expected state was not reached in time")
         time.sleep(0.5)
 
 

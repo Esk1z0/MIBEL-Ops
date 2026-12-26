@@ -8,7 +8,7 @@ References: FR-07 … FR-14 in [docs/01_requirements.md](../../docs/01_requireme
 |---|---|
 | `consumer/` | Kafka → dedup → batch Great Expectations → TimescaleDB; emits `mibel.window.ready` |
 | `expectations/` | Great Expectations suites (data gates DG-G) |
-| `src/mibel_manager/` | Python package `mibel-manager`: `cli.py` (`mibel-manager migrate`), `settings.py`, `storage/` (SQL migrations in `sql/NNNN_*.sql`, migrator, read-only roles; later compression, continuous aggregates, wide views) |
+| `src/mibel_manager/` | Python package `mibel-manager`: `cli.py` (`mibel-manager migrate` · `consume`), `settings.py`, `consumer/` (Kafka loop, metrics), `logs.py`, `storage/` (SQL migrations in `sql/NNNN_*.sql`, migrator, read-only roles; later compression, continuous aggregates, wide views) |
 | `dataset/` | Parquet export + DVC |
 | `registry/` | MLflow aliases, quality gate, promotion, rollback |
 | `orchestration/` | Prefect flows and automations |
@@ -30,6 +30,7 @@ development only, Kafka security comes before any real ingestor connects (A-29).
 | Prometheus (15-day retention) | `prom/prometheus:v3.16.0` | http://localhost:9090 |
 | Grafana OSS | `grafana/grafana:13.2.6` | http://localhost:3000 |
 | kafka-ui (`dev` profile only) | `kafbat/kafka-ui:v1.5.0` | http://localhost:8080 |
+| Consumer (`mibel-manager consume`) | `mibel-manager:0.1.0`, built from [Dockerfile](Dockerfile) | http://localhost:9108/metrics |
 
 ## Create or update the database
 From `nodes/manager/`, with the services up and the packages installed: first the shared wire contract,
@@ -46,9 +47,28 @@ transaction) and creates or updates the read-only login role `guest` with the pa
 `GUEST_DB_PASSWORD`. Connect as `guest` to `localhost:5432/mibel` (e.g. DBeaver) to query the data without
 being able to change it. Changing that password in `.env` and running `migrate` again rotates it.
 
+## Run the consumer
+The Compose service `consumer` builds the image from the repository root (it needs `packages/mibel_common` and
+`nodes/manager`; the root `.dockerignore` keeps `.env`, tests and virtual environments out) and starts once Kafka
+and TimescaleDB are healthy. From `nodes/manager/deploy/`:
+
+```bash
+docker compose up -d --build consumer   # rebuild after a code change
+docker compose logs -f consumer         # JSON lines: migrate step, one summary per poll, never payloads
+curl -s http://localhost:9108/metrics | grep ^mibel_consumer
+```
+
+On start it applies pending migrations and ensures the read-only roles, then reads `mibel.raw.*` and `mibel.dlq`
+as group `mibel-manager` and stores each message: batches in `ingest_batches` + `observations`, DLQ events in
+`dlq_events`, and messages that break the contract (or that the database refuses) in `rejected_messages`. Offsets
+are committed only after the database commit, and inserts ignore rows already stored, so a restart never loses or
+duplicates data. While the database is down it waits and retries; `docker compose stop` ends it cleanly. Outside
+Docker (stop the container first: same port and consumer group): `mibel-manager consume --env-file deploy/.env`,
+which defaults to `localhost` for the database, Kafka and `/metrics`.
+
 Tests: `pytest` from `nodes/manager/`. The integration tests need the TimescaleDB container; they create one
 throwaway `mibel_test_*` database per test (and throwaway roles), drop them at the end, and are skipped when
-the database is not reachable.
+the database is not reachable. The Kafka tests use throwaway `mibel_test.*` topics and need the Kafka container.
 
-Status: **M1** (services) and **M2** (schema, migrations, read-only roles) of the streaming phase done; see
+Status: **M1** (services), **M2** (schema, migrations, read-only roles) and **M3** (consumer) of the streaming phase done; see
 [docs/STATUS.md](../../docs/STATUS.md).

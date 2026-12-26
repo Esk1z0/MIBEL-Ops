@@ -1,12 +1,13 @@
-# MIBEL-Ops manager services, streaming phase (M1). Decisions: ADR-01, A-28, A-29 in docs/06_technical_decisions.md.
+# MIBEL-Ops manager services, streaming phase (M1, consumer from M3). Decisions: ADR-01, A-28, A-29, A-32, A-34
+# in docs/06_technical_decisions.md; deployment view: docs/03_diagrams.md §8.1.
 #
-#   ingestor ──▶ kafka ──▶ (consumer, M3) ──▶ timescaledb ──▶ grafana
+#   ingestor ──▶ kafka ──▶ consumer ──▶ timescaledb ──▶ grafana
 #                  │                                            ▲
 #                  └── kafka-ui (dev profile only)   prometheus ┘
 #
 # Usage (from nodes/manager/deploy/):
 #   cp .env.example .env            # then set real passwords; .env is ignored by Git
-#   docker compose up -d            # core services
+#   docker compose up -d --build    # core services (builds the consumer image the first time)
 #   docker compose --profile dev up -d   # core services + kafka-ui
 #
 # DEVELOPMENT ONLY: every port is bound to 127.0.0.1 and Kafka has no authentication. Kafka security must
@@ -99,6 +100,29 @@ services:
     volumes:
       - grafana-data:/var/lib/grafana
     depends_on:
+      timescaledb:
+        condition: service_healthy
+
+  consumer:
+    # migrates the DB on start, then stores the Kafka messages (mibel-manager consume, A-32/A-33)
+    build:
+      context: ../../..                      # repository root: the image needs packages/mibel_common too
+      dockerfile: nodes/manager/Dockerfile
+    image: mibel-manager:0.1.0
+    restart: unless-stopped
+    env_file: .env                           # POSTGRES_*, GUEST_DB_PASSWORD (and optional KAFKA_*, METRICS_*)
+    environment:
+      # inside the Compose network; these win over the host-oriented defaults
+      POSTGRES_HOST: timescaledb
+      POSTGRES_PORT: "5432"
+      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      METRICS_HOST: 0.0.0.0
+    ports:
+      - "127.0.0.1:9108:9108"                # /metrics for manual checks; Prometheus uses consumer:9108 (M4)
+    stop_grace_period: 20s                   # finish the poll, commit, close (A-33)
+    depends_on:
+      kafka:
+        condition: service_healthy
       timescaledb:
         condition: service_healthy
 

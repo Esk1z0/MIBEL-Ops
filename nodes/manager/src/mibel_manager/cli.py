@@ -13,6 +13,7 @@ References: A-31 in docs/06_technical_decisions.md.
 from __future__ import annotations
 
 import argparse
+import logging
 import signal
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -48,6 +49,8 @@ PROGRAM = "mibel-manager"
 COMMAND_MIGRATE = "migrate"
 COMMAND_CONSUME = "consume"
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT)
+
+LOGGER = logging.getLogger("mibel_manager.cli")
 
 
 # ##################################################################################################
@@ -111,17 +114,21 @@ def _add_env_file_option(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _migrate(variables: Mapping[str, str]) -> None:
-    """Apply the pending migrations, then create or update the read-only login roles."""
+def _migrate(variables: Mapping[str, str], report: Callable[[str], None] = print) -> None:
+    """Apply the pending migrations, then create or update the read-only login roles.
+
+    Args:
+        report: where each progress line goes: plain ``print`` by hand, the JSON logger in ``consume``.
+    """
     settings = load_database_settings(variables)
-    print(f"migrating {settings.describe()}")
+    report(f"migrating {settings.describe()}")
     applied = Migrator(settings, discover_migrations()).apply_pending()
     if not applied:
-        print("database is up to date")
+        report("database is up to date")
     for migration in applied:
-        print(f"applied {migration.version:04d}_{migration.name}")
+        report(f"applied {migration.version:04d}_{migration.name}")
     for role in ensure_readonly_roles(settings, variables):
-        print(f"read-only role ready: {role}")
+        report(f"read-only role ready: {role}")
 
 
 def _consume(variables: Mapping[str, str]) -> None:
@@ -129,7 +136,7 @@ def _consume(variables: Mapping[str, str]) -> None:
     configure_logging()
     kafka_settings = load_kafka_settings(variables)
     metrics_settings = load_metrics_settings(variables)
-    _migrate(variables)
+    _migrate(variables, LOGGER.info)
     database_settings = load_database_settings(variables)
     metrics = ConsumerMetrics()
     start_metrics_server(metrics_settings, metrics)

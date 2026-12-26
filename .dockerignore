@@ -1,0 +1,18 @@
+# Build context of the images is the repository root (A-32). Allow-list: only what an image needs is sent,
+# so .env files, market data, results and virtual environments can never end up in an image (AGENTS.md §3).
+*
+!packages/mibel_common/
+!nodes/manager/
+
+**/.env
+**/.env.*
+**/.venv
+**/__pycache__
+**/*.egg-info
+**/.mypy_cache
+**/.ruff_cache
+**/.pytest_cache
+**/build
+nodes/manager/deploy
+nodes/manager/tests
+packages/mibel_common/tests
