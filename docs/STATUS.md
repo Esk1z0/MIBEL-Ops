@@ -4,7 +4,7 @@
 > update it in the same change whenever the state changes ([AGENTS.md](../AGENTS.md) §7). Work follows
 > the incremental flow of [AGENTS.md](../AGENTS.md) §9: plan first, then one class at a time.
 
-**Last updated:** 2026-12-13 · **Active branch:** `feat/manager-streaming`
+**Last updated:** 2026-12-26 · **Active branch:** `feat/manager-streaming`
 
 ## Now
 - Ingestor merged into `main` (PR #1). The ingestor under systemd on the Pi waits until the manager can receive data.
@@ -26,17 +26,26 @@
     cannot write.
   - Tests: 54 passing (ruff, `mypy --strict` clean); integration tests use one throwaway database (and throwaway
     roles) per test in the Compose TimescaleDB.
-- **M3 in progress** (decisions A-32, plan in [03_diagrams.md §4.2](03_diagrams.md#42-consumer)): the consumer stores
-  Kafka messages in TimescaleDB, with offsets committed after the DB commit, a `rejected_messages` table and `/metrics`.
-  - Done: the wire contract moved to the shared package [mibel_common.contracts.wire](../packages/mibel_common/README.md)
-    (encode + strict decode, standard library only) and the ingestor uses it; messages are byte-identical to before
-    (golden files). Tests: ingestor 116, mibel_common 29, manager 54.
-  - Next: `KafkaSettings`, migration `0002_rejected_messages`, `StreamWriter`, metrics, `ConsumerRunner`,
-    `mibel-manager consume`, Dockerfile + Compose service, end-to-end test.
+- **M3 done** (decisions A-32, A-33, A-34; as built in [03_diagrams.md §4.2](03_diagrams.md#42-consumer),
+  [§6](03_diagrams.md#6-point-in-time-data-model-l4) and [§8.1](03_diagrams.md#81-manager-on-the-development-desktop-docker-compose)):
+  `mibel-manager consume` stores every Kafka message in TimescaleDB, committing offsets after the DB commit.
+  - Wire contract shared in [mibel_common.contracts.wire](../packages/mibel_common/README.md), used by the ingestor
+    and the manager; ingestor messages byte-identical to before (golden files).
+  - Manager: `KafkaSettings`, `MetricsSettings`, migration `0002_rejected_messages`, `StreamWriter`, `ConsumerMetrics`
+    (`/metrics` :9108), JSON logs, `ConsumerRunner` (pauses and retries while the DB is down, clean stop on SIGTERM,
+    lag from committed offsets every 60 s), container `mibel-manager:0.1.0` ([Dockerfile](../nodes/manager/Dockerfile),
+    220 MB, non-root) as the Compose service `consumer`.
+  - End-to-end on the desktop (2026-12-26, real `mibel` database): ingestor `once --mode test` with the Kafka sink,
+    21/21 jobs OK, 3,270 rows sent, all stored (omie 1,167, open_meteo 1,080, esios 596, entsoe 288, aemet 88,
+    redata 36, mibgas 15), 21 `ingest_batches`, 1 `dlq_events` (esios DG-E03, 84 rows), 0 `rejected_messages`.
+    A second run stored its 103 new rows with 0 duplicates. Stop/restart: `docker compose stop` in 1 s, exit 0, no
+    duplicates after restart, lag 0 on every partition. Consumer at rest: ~31 MB RAM.
+  - Tests: manager 89, mibel_common 29, ingestor 116 (ruff, `mypy --strict` clean).
   - **The Pi needs `pip install --no-deps packages/mibel_common` in its venv after the next `git pull`.**
 - **C4 architecture in review** (A-30, [AGENTS.md](../AGENTS.md) §10): [03_diagrams.md](03_diagrams.md) renumbered by zoom
   level, new L1 context, L2 containers and the **L3 of the ingestor as pilot**; skill `c4-plan`. From now on every plan
-  starts with its C4 diagrams. The consumer L3 (§4.2) shows M2 as built and the M3 loop as planned.
+  starts with its C4 diagrams. The consumer L3 (§4.2) shows M2 and M3 as built.
+- **Next: M4** — Prometheus scrapes `consumer:9108`, read-only role `grafana`, Grafana ingestion dashboard with lineage.
 
 ## Machines
 | Role | Machine | Use now |
@@ -75,12 +84,15 @@ In this order; each item starts with a plan to be confirmed ([AGENTS.md](../AGEN
 |---|---|---|
 | DG-E12 intraday auction prices | IDA prices may use SIDC limits (±9999 €/MWh) instead of [−500, 4000]; a production threshold, needs the maintainer | [config/quality.yaml](../nodes/ingestor/config/quality.yaml), [data gates](quality/01_data_gates.md) |
 | Kafka security | Authentication/TLS for Kafka; **required before the Pi connects** (A-29) | Before M5 |
+| Kafka topics | Create `mibel.raw.<source>` and `mibel.dlq` explicitly (today auto-created; the first DLQ message waits up to 5 min, A-34) | M5 |
+| Consumer memory limit | No limit in Compose yet; set it from laptop measurements (A-34) | Laptop test |
 
 ## Not verified yet
 - Kafka sink (`confluent-kafka`) from the Pi (aarch64, Python 3.14); tested only on the desktop against the local broker.
 - systemd unit of the ingestor on the Pi.
 - ENTSO-E A03 filling with document types other than A11 flows.
-- The manager on the laptop (M1–M2 only tested on the desktop).
+- The manager on the laptop (M1–M3 only tested on the desktop).
+- The manager image has no lock file: its dependencies are resolved at build time from `pyproject.toml` ranges.
 
 ## Test evidence
 - Benchmarks and how to run them: [nodes/ingestor/benchmarks/README.md](../nodes/ingestor/benchmarks/README.md)
